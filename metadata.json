@@ -1,0 +1,6 @@
+{
+  "name": "ServiceUSB Studio — Сборщик флешки сервисника",
+  "description": "Студия автоматизации, настройки уведомлений, симуляции и сборки загрузочной флешки сервисника (Ventoy, Fido ISO, Winget, aria2, WinRT/Telegram-уведомления и WPF GUI).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

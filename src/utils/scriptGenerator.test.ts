@@ -1,0 +1,104 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_BUILD_OPTIONS,
+  DEFAULT_DRIVER_SETTINGS,
+  DEFAULT_NOTIFICATION_SETTINGS,
+  DEFAULT_TOOLS,
+} from '../data/defaultCatalog';
+import { generateFullBundle } from './scriptGenerator';
+
+describe('scriptGenerator', () => {
+  it('generates valid tools.json with upgraded strategies, driver_packs, and notifications config', () => {
+    const bundle = generateFullBundle(
+      DEFAULT_TOOLS,
+      ['chrome', '7zip', 'vlc'],
+      DEFAULT_BUILD_OPTIONS,
+      {
+        ...DEFAULT_NOTIFICATION_SETTINGS,
+        telegramEnabled: true,
+        telegramBotToken: '123:ABC',
+        telegramChatId: '99999',
+      },
+      DEFAULT_DRIVER_SETTINGS
+    );
+
+    const parsed = JSON.parse(bundle.toolsJson);
+    assert.equal(parsed.ninite_apps, 'chrome-7zip-vlc');
+    assert.equal(parsed.tools.length, DEFAULT_TOOLS.length);
+    assert.equal(parsed.notifications.telegram_enabled, true);
+    assert.equal(parsed.notifications.telegram_chat_id, '99999');
+    assert.equal(parsed.driver_packs.preset, 'network_essential');
+    assert.ok(parsed.driver_packs.masks.includes('DP_LAN'));
+
+    const win11 = parsed.tools.find((t: { name: string }) => t.name === 'Windows 11');
+    assert.equal(win11.type, 'fido');
+    const gpuz = parsed.tools.find((t: { name: string }) => t.name === 'GPU-Z');
+    assert.equal(gpuz.type, 'winget');
+    const sdi = parsed.tools.find((t: { name: string }) => t.name.includes('SDI Classic'));
+    assert.ok(sdi);
+    const office2021 = parsed.tools.find((t: { name: string }) => t.name.includes('Office 2021'));
+    const office2024 = parsed.tools.find((t: { name: string }) => t.name.includes('Office 2024'));
+    assert.equal(office2021.type, 'office');
+    assert.equal(office2021.office_product_id, 'ProPlus2021Volume');
+    assert.equal(office2024.type, 'office');
+    assert.equal(office2024.office_product_id, 'ProPlus2024Volume');
+  });
+
+  it('includes curl -C - resume, Fido, Winget, Aria2, Office ODT, SDI/SDIO, Handbook HTML, and clean Пауза label', () => {
+    const bundle = generateFullBundle(
+      DEFAULT_TOOLS,
+      ['chrome'],
+      DEFAULT_BUILD_OPTIONS,
+      DEFAULT_NOTIFICATION_SETTINGS,
+      DEFAULT_DRIVER_SETTINGS
+    );
+
+    assert.match(bundle.buildPs1, /'-C', '-'/);
+    assert.match(bundle.buildPs1, /Get-FidoWindowsUrl/);
+    assert.match(bundle.buildPs1, /Invoke-WingetTool/);
+    assert.match(bundle.buildPs1, /Invoke-Aria2Download/);
+    assert.match(bundle.buildPs1, /Invoke-OfficeOfflineDownload/);
+    assert.match(bundle.buildPs1, /Ensure-OfficeOdt/);
+    assert.match(bundle.buildPs1, /Установить_Офлайн\.cmd/);
+    assert.match(bundle.buildPs1, /Справочник сервисника\.html/);
+    assert.match(bundle.buildPs1, /Открыть справочник\.cmd/);
+    assert.match(bundle.buildPs1, /Invoke-DriverPackAutomation/);
+    assert.match(bundle.buildPs1, /--select-file=/);
+    assert.match(bundle.buildPs1, /Send-CompletionNotifications/);
+    assert.match(bundle.buildPs1, /ToastNotificationManager/);
+    assert.match(bundle.buildPs1, /api\.telegram\.org/);
+    // Ensure UTF-8 BOM on PowerShell scripts and no PS7-only ternary operator
+    assert.ok(bundle.buildPs1.startsWith('\uFEFF'));
+    assert.ok(bundle.guiPs1.startsWith('\uFEFF'));
+    assert.ok(!bundle.buildPs1.includes('$t.fido_win ?'));
+    assert.match(bundle.buildPs1, /Save-SessionCheckpoint/);
+    assert.match(bundle.buildPs1, /Test-PauseRequested/);
+    assert.match(bundle.buildPs1, /Invoke-ProcessWithPause/);
+    assert.match(bundle.buildPs1, /last-session\.json/);
+    assert.match(bundle.guiPs1, /PresentationFramework/);
+    assert.match(bundle.guiPs1, /DwmSetWindowAttribute/);
+    assert.match(bundle.guiPs1, /PnlOverview/);
+    assert.match(bundle.guiPs1, /DarkCombo/);
+    assert.match(bundle.guiPs1, /BtnBrowseFolder/);
+    assert.match(bundle.guiPs1, /BtnPause/);
+    assert.match(bundle.guiPs1, /Content="Пауза"/);
+    assert.ok(!bundle.guiPs1.includes('Пауза (выкл. ПК)'));
+    assert.ok(!bundle.readmeTxt.includes('Пауза (выкл. ПК)'));
+    assert.match(bundle.guiPs1, /BtnOpenHandbook/);
+    assert.match(bundle.guiPs1, /BtnResumeSession/);
+    assert.match(bundle.guiPs1, /BtnOpenFolder/);
+    assert.match(bundle.guiPs1, /WinConsoleHelper/);
+    assert.match(bundle.toolsJson, /"size_mb"/);
+    assert.match(bundle.startBat, /SELF_BAT/);
+    assert.match(bundle.startBat, /WorkingDirectory/);
+    assert.match(bundle.startBat, /pause/);
+    assert.match(bundle.startGuiBat, /ServiceUSB-GUI\.ps1/);
+    assert.match(bundle.startGuiBat, /SELF_BAT/);
+    assert.match(bundle.readmeTxt, /Start-GUI\.bat/);
+    assert.match(bundle.readmeTxt, /session\.json/);
+    assert.match(bundle.handbookHtml, /Справочник сервисника/);
+    assert.match(bundle.handbookHtml, /CrystalDiskInfo/);
+    assert.match(bundle.handbookHtml, /Office 2021/);
+  });
+});
