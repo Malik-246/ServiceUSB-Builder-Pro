@@ -131,6 +131,7 @@ param(
     [string]$Mode = '',
     [string]$TargetDrive = '',
     [string]$TargetPath = '',
+    [int]$DiskNumber = -1,
     [switch]$Gpt,
     [switch]$NoPrompt,
     [switch]$Resume
@@ -396,6 +397,7 @@ function Get-WebFile($url, $outFile) {
                     if ($ResumeCurl -and (Test-Path $tmp)) {
                         $curlArgs += @('-C', '-')
                     }
+                    if ($env:SUSB_GUI -eq '1') { $curlArgs += @('-sS') }
                     $curlArgs += @('-o', $tmp, $url)
                     $code = Invoke-ProcessWithPause 'curl.exe' $curlArgs
                     if ($code -ne 0) {
@@ -621,6 +623,11 @@ function Get-Ventoy {
 function Select-UsbDisk {
     $disks = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot })
     if ($disks.Count -eq 0) { throw 'USB-флешки не найдены. Вставь флешку и запусти снова.' }
+    if ($DiskNumber -ge 0) {
+        $pre = $disks | Where-Object { $_.Number -eq $DiskNumber }
+        if (-not $pre) { throw "Диск $DiskNumber не найден среди USB-дисков (или это системный диск)." }
+        return $pre
+    }
     Say "\`nНайденные USB-диски:" 'Cyan'
     foreach ($d in $disks) {
         $letters = (Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):" }) -join ' '
@@ -1738,12 +1745,18 @@ try {
                                     <TextBlock x:Name="LblProgressPct" DockPanel.Dock="Right" Text="0%" FontSize="14" FontWeight="Bold" Foreground="#38BDF8"/>
                                 </DockPanel>
                                 <TextBlock Grid.Row="1" Text="Докачка curl -C -, aria2c и чекпоинт паузы" FontSize="11.5" Foreground="#94A3B8" Margin="0,2,0,12"/>
-                                <StackPanel Grid.Row="2" VerticalAlignment="Center">
-                                    <ProgressBar x:Name="PrgBuild" Height="10" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,10"/>
-                                    <Border Background="#900B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="10" Padding="10,9">
+                                <Grid Grid.Row="2">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+                                    <ProgressBar Grid.Row="0" x:Name="PrgBuild" Height="10" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,10"/>
+                                    <Border Grid.Row="1" Background="#900B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="10" Padding="10,9">
                                         <TextBlock x:Name="LblProgressTask" Text="Готов к запуску. При паузе все .part/.aria2 файлы сохраняются." FontSize="11.5" Foreground="#CBD5E1" TextWrapping="Wrap"/>
                                     </Border>
-                                </StackPanel>
+                                    <TextBox Grid.Row="2" x:Name="TxtBuildLog" Margin="0,10,0,0" MinHeight="150" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
+                                </Grid>
                                 <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False">
                                     <TextBlock DockPanel.Dock="Left" Text="Автоматизировано 13 позиций" FontSize="11" Foreground="#94A3B8"/>
                                     <TextBlock DockPanel.Dock="Right" Text="curl -C - · aria2c" FontSize="11" Foreground="#7DD3FC"/>
@@ -1930,6 +1943,7 @@ try {
     $BtnTestNotify     = $Window.FindName('BtnTestNotify')
     $PrgBuild          = $Window.FindName('PrgBuild')
     $LblProgressTask   = $Window.FindName('LblProgressTask')
+    $TxtBuildLog       = $Window.FindName('TxtBuildLog')
     $LblProgressPct    = $Window.FindName('LblProgressPct')
 
     $cfg = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -2111,32 +2125,171 @@ try {
         return $false
     }
 
+    $BuildLogPath = Join-Path $Here 'build-output.log'
+
+    function Add-BuildLogLine($line) {
+        if ($null -eq $line) { return }
+        $TxtBuildLog.AppendText($line + [Environment]::NewLine)
+        if ($TxtBuildLog.Text.Length -gt 80000) { $TxtBuildLog.Text = $TxtBuildLog.Text.Substring(40000) }
+        $TxtBuildLog.ScrollToEnd()
+        try { Add-Content -Path $BuildLogPath -Value $line -Encoding UTF8 } catch {}
+    }
+
+    # Читаем вывод скрытого процесса сборки по таймеру (без потоков и событий)
+    function Pump-BuildOutput {
+        if ($script:BuildProcess -eq $null) { return }
+        $guard = 0
+        while ($script:OutTask -ne $null -and $script:OutTask.IsCompleted -and $guard -lt 300) {
+            $guard++
+            $l = $script:OutTask.Result
+            if ($null -eq $l) { $script:OutTask = $null; break }
+            Add-BuildLogLine $l
+            $script:OutTask = $script:BuildProcess.StandardOutput.ReadLineAsync()
+        }
+        $guard = 0
+        while ($script:ErrTask -ne $null -and $script:ErrTask.IsCompleted -and $guard -lt 300) {
+            $guard++
+            $l = $script:ErrTask.Result
+            if ($null -eq $l) { $script:ErrTask = $null; break }
+            Add-BuildLogLine ('! ' + $l)
+            $script:ErrTask = $script:BuildProcess.StandardError.ReadLineAsync()
+        }
+    }
+
+    function Show-UsbPicker($modeVal) {
+        $disks = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot })
+        if ($disks.Count -eq 0) {
+            [System.Windows.MessageBox]::Show('USB-флешки не найдены. Вставьте флешку и повторите.', 'ServiceUSB Builder PRO', 'OK', 'Warning') | Out-Null
+            return $null
+        }
+        $dlg = New-Object System.Windows.Window
+        $dlg.Title = 'Выбор USB-диска'
+        $dlg.Width = 540
+        $dlg.SizeToContent = 'Height'
+        $dlg.WindowStartupLocation = 'CenterOwner'
+        $dlg.Owner = $Window
+        $dlg.ResizeMode = 'NoResize'
+        $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#0B1733')
+        $dlg.Foreground = [System.Windows.Media.Brushes]::White
+
+        $sp = New-Object System.Windows.Controls.StackPanel
+        $sp.Margin = '16'
+        $lbl = New-Object System.Windows.Controls.TextBlock
+        $lbl.TextWrapping = 'Wrap'
+        $lbl.Margin = '0,0,0,10'
+        if ($modeVal -eq '1') {
+            $lbl.Text = 'ВНИМАНИЕ: выбранный диск будет ПОЛНОСТЬЮ СТЁРТ и переразмечен под Ventoy. Все данные на нём пропадут.'
+            $lbl.Foreground = [System.Windows.Media.Brushes]::OrangeRed
+        } else {
+            $lbl.Text = 'Выберите флешку с Ventoy: Ventoy будет обновлён без потери данных.'
+        }
+        $lst = New-Object System.Windows.Controls.ListBox
+        $lst.Height = 150
+        foreach ($d in $disks) {
+            $letters = (Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter):" }) -join ' '
+            $item = New-Object System.Windows.Controls.ListBoxItem
+            $item.Content = ('[{0}]  {1}  -  {2:N1} ГБ  {3}' -f $d.Number, $d.FriendlyName, ($d.Size / 1GB), $letters)
+            $item.Tag = $d.Number
+            $lst.Items.Add($item) | Out-Null
+        }
+        $lst.SelectedIndex = 0
+        $chk = New-Object System.Windows.Controls.CheckBox
+        $chk.Content = 'Разметка GPT (UEFI). Без галочки - MBR, лучше для старых ПК'
+        $chk.Foreground = [System.Windows.Media.Brushes]::White
+        $chk.Margin = '0,10,0,0'
+        if ($modeVal -ne '1') { $chk.Visibility = 'Collapsed' }
+
+        $row = New-Object System.Windows.Controls.StackPanel
+        $row.Orientation = 'Horizontal'
+        $row.HorizontalAlignment = 'Right'
+        $row.Margin = '0,14,0,0'
+        $btnOk = New-Object System.Windows.Controls.Button
+        $btnOk.Content = $(if ($modeVal -eq '1') { 'Стереть и продолжить' } else { 'Продолжить' })
+        $btnOk.Padding = '14,6'
+        $btnOk.Margin = '0,0,8,0'
+        $btnCancel = New-Object System.Windows.Controls.Button
+        $btnCancel.Content = 'Отмена'
+        $btnCancel.Padding = '14,6'
+        $row.Children.Add($btnOk) | Out-Null
+        $row.Children.Add($btnCancel) | Out-Null
+        $sp.Children.Add($lbl) | Out-Null
+        $sp.Children.Add($lst) | Out-Null
+        $sp.Children.Add($chk) | Out-Null
+        $sp.Children.Add($row) | Out-Null
+        $dlg.Content = $sp
+
+        $res = @{ Ok = $false; Number = -1; Gpt = $false }
+        $btnOk.Add_Click({
+            if ($lst.SelectedItem) {
+                $res.Ok = $true
+                $res.Number = [int]$lst.SelectedItem.Tag
+                $res.Gpt = [bool]$chk.IsChecked
+                $dlg.Close()
+            }
+        }.GetNewClosure())
+        $btnCancel.Add_Click({ $dlg.Close() }.GetNewClosure())
+        $dlg.ShowDialog() | Out-Null
+        if ($res.Ok) { return $res }
+        return $null
+    }
+
     function Start-BuilderProcess($modeVal, $targetVal, $isResumeRun) {
+        $diskNum = -1
+        $useGpt = $false
+        if (-not $isResumeRun) {
+            if ($modeVal -eq '1' -or $modeVal -eq '3') {
+                $pick = Show-UsbPicker $modeVal
+                if (-not $pick) { $LblProgressTask.Text = 'Запуск отменён.'; return }
+                $diskNum = $pick.Number
+                $useGpt = $pick.Gpt
+            } elseif (-not $targetVal) {
+                $LblProgressTask.Text = 'Укажите букву флешки или папку для сохранения.'
+                return
+            }
+        }
+
         if (Test-Path $PauseFlagPath) { Remove-Item $PauseFlagPath -Force -ErrorAction SilentlyContinue }
         if (Test-Path $StatusPath) { Remove-Item $StatusPath -Force -ErrorAction SilentlyContinue }
         $cfg | ConvertTo-Json -Depth 6 | Set-Content $CfgPath -Encoding UTF8
 
-        # Сборка запускается через обёртку: любая ошибка (в т.ч. ошибка параметров или разбора скрипта)
-        # выводится в окне и ждёт Enter, а не закрывает окно мгновенно.
-        function Quote-Ps($v) { return ("'" + ([string]$v -replace "'", "''") + "'") }
-        $callText = '& ' + (Quote-Ps $ScriptPath) + ' -Mode ' + (Quote-Ps $modeVal)
-        if ($modeVal -eq '2' -and $targetVal) { $callText += ' -TargetDrive ' + (Quote-Ps $targetVal) }
-        if ($modeVal -eq '4' -and $targetVal) { $callText += ' -TargetPath ' + (Quote-Ps $targetVal) }
-        if ($isResumeRun) { $callText += ' -Resume -NoPrompt' }
-        $wrapText = 'try { ' + $callText + '; $c = $LASTEXITCODE } catch { Write-Host (''ОШИБКА: '' + $_.Exception.Message) -ForegroundColor Red; Write-Host $_.ScriptStackTrace; Read-Host ''Enter - выход''; exit 1 }; exit $c'
-        $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $wrapText + '"'))
+        $callArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ScriptPath + '"'), '-Mode', $modeVal, '-NoPrompt')
+        if ($diskNum -ge 0) { $callArgs += @('-DiskNumber', [string]$diskNum) }
+        if ($useGpt) { $callArgs += '-Gpt' }
+        if ($modeVal -eq '2' -and $targetVal) { $callArgs += @('-TargetDrive', ('"' + $targetVal + '"')) }
+        if ($modeVal -eq '4' -and $targetVal) { $callArgs += @('-TargetPath', ('"' + $targetVal + '"')) }
+        if ($isResumeRun) { $callArgs += '-Resume' }
 
+        # Сборка идёт скрытым процессом, а весь вывод показывается в окне этой программы
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = (Join-Path $PSHOME 'powershell.exe')
+        $psi.Arguments = ($callArgs -join ' ')
+        $psi.WorkingDirectory = $Here
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardInput = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $psi.EnvironmentVariables['SUSB_GUI'] = '1'
+
+        $TxtBuildLog.Clear()
+        try { Set-Content -Path $BuildLogPath -Value '' -Encoding UTF8 } catch {}
         try {
-            $script:BuildProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argsList -WorkingDirectory $Here -WindowStyle Normal -PassThru
+            $script:BuildProcess = [System.Diagnostics.Process]::Start($psi)
+            $script:BuildProcess.StandardInput.Close()
         } catch {
+            $script:BuildProcess = $null
             $LblProgressTask.Text = 'Не удалось запустить сборку: ' + $_.Exception.Message
             return
         }
+        $script:OutTask = $script:BuildProcess.StandardOutput.ReadLineAsync()
+        $script:ErrTask = $script:BuildProcess.StandardError.ReadLineAsync()
         $BtnRun.IsEnabled = $false
         $BtnPause.IsEnabled = $true
         $PrgBuild.Value = 2
         $LblProgressPct.Text = '2%'
-        $LblProgressTask.Text = "Сборка запущена в $targetVal... Можно нажать «Пауза» в любой момент."
+        $LblProgressTask.Text = 'Сборка запущена. Ход выполнения - в журнале ниже. Можно нажать «Пауза» в любой момент.'
     }
 
     function Open-HandbookFile {
@@ -2273,9 +2426,7 @@ try {
         Start-BuilderProcess $selectedMode $targetVal $false
     })
 
-    $Timer = New-Object System.Windows.Threading.DispatcherTimer
-    $Timer.Interval = [TimeSpan]::FromMilliseconds(600)
-    $Timer.Add_Tick({
+    function Update-StatusFromFile {
         if (Test-Path $StatusPath) {
             try {
                 $st = Get-Content $StatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -2290,17 +2441,46 @@ try {
                 }
             } catch {}
         }
+    }
 
-        if ($script:BuildProcess -ne $null -and $script:BuildProcess.HasExited) {
-            $exitCode = $script:BuildProcess.ExitCode
-            if ($exitCode -ne 0 -and $exitCode -ne $null) { $LblProgressTask.Text = "Сборка завершилась с ошибкой (код $exitCode). Подробности — в окне сборки или в Build-ServiceUSB.ps1." }
-            $script:BuildProcess = $null
-            $BtnRun.IsEnabled = $true
-            $BtnPause.IsEnabled = $false
-            Refresh-ResumeBanner
+    $Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $Timer.Interval = [TimeSpan]::FromMilliseconds(600)
+    $Timer.Add_Tick({
+        if ($script:BuildProcess -ne $null) { Update-StatusFromFile }
+
+        if ($script:BuildProcess -ne $null) {
+            Pump-BuildOutput
+            if ($script:BuildProcess.HasExited) {
+                for ($k = 0; $k -lt 40 -and ($script:OutTask -ne $null -or $script:ErrTask -ne $null); $k++) {
+                    if ($script:OutTask -ne $null) { [void]$script:OutTask.Wait(100) }
+                    if ($script:ErrTask -ne $null) { [void]$script:ErrTask.Wait(100) }
+                    Pump-BuildOutput
+                }
+                $exitCode = $script:BuildProcess.ExitCode
+                if ($exitCode -ne 0 -and $exitCode -ne $null) {
+                    $LblProgressTask.Text = "Сборка завершилась с ошибкой (код $exitCode). Подробности - в журнале ниже."
+                } else {
+                    Update-StatusFromFile
+                }
+                $script:BuildProcess = $null
+                $script:OutTask = $null
+                $script:ErrTask = $null
+                $BtnRun.IsEnabled = $true
+                $BtnPause.IsEnabled = $false
+                Refresh-ResumeBanner
+            }
         }
     })
     $Timer.Start()
+
+    $Window.Add_Closing({
+        param($s, $e)
+        if ($script:BuildProcess -ne $null -and -not $script:BuildProcess.HasExited) {
+            $r = [System.Windows.MessageBox]::Show('Сборка ещё идёт. Остановить её и закрыть программу?', 'ServiceUSB Builder PRO', 'YesNo', 'Question')
+            if ($r -ne 'Yes') { $e.Cancel = $true; return }
+            try { & taskkill.exe /PID $script:BuildProcess.Id /T /F | Out-Null } catch {}
+        }
+    })
 
     $Window.ShowDialog() | Out-Null
     $Timer.Stop()
