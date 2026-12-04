@@ -16,9 +16,7 @@ import (
 
 type config struct {
 	Repo            string `json:"repo"`
-	Branch          string `json:"branch"`
-	Subdir          string `json:"subdir"`
-	Token           string `json:"token"` // нужен только для приватного репозитория (read-only)
+	Token           string `json:"token"` // нужен только для приватного репозитория (read-only, Contents)
 	AutoUpdate      *bool  `json:"auto_update"`
 	SelfUpdate      *bool  `json:"self_update"`
 	OverwriteConfig bool   `json:"overwrite_tools_json"`
@@ -29,18 +27,12 @@ func (c config) selfUpdateOn() bool { return c.SelfUpdate == nil || *c.SelfUpdat
 
 // update.json рядом с exe переопределяет значения, вшитые при сборке.
 func loadConfig(exeDir string) config {
-	c := config{Repo: repo, Branch: branch, Subdir: subdir}
+	c := config{Repo: repo}
 	if b, err := os.ReadFile(filepath.Join(exeDir, "update.json")); err == nil {
 		var o config
 		if json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &o) == nil {
 			if o.Repo != "" {
 				c.Repo = o.Repo
-			}
-			if o.Branch != "" {
-				c.Branch = o.Branch
-			}
-			if o.Subdir != "" {
-				c.Subdir = o.Subdir
 			}
 			c.Token, c.AutoUpdate, c.SelfUpdate, c.OverwriteConfig = o.Token, o.AutoUpdate, o.SelfUpdate, o.OverwriteConfig
 		}
@@ -79,135 +71,111 @@ func get(url, token, accept string, timeout time.Duration) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("%s -> HTTP %d", url, resp.StatusCode)
+		hint := ""
+		if resp.StatusCode == 404 {
+			hint = " (репозиторий приватный? нужен token в update.json; или релиз latest ещё не создан)"
+		}
+		return nil, fmt.Errorf("%s -> HTTP %d%s", url, resp.StatusCode, hint)
 	}
 	return io.ReadAll(resp.Body)
 }
 
-// updateFiles скачивает последнюю версию репозитория, если коммит изменился.
-// Возвращает n=-1, если обновление не требовалось.
-func updateFiles(c config, dir string) (string, int, error) {
-	api := apiBase() + "/repos/" + c.Repo
-	if c.Branch == "" { // ветка не задана — берём ветку по умолчанию
-		rb, err := get(api, c.Token, "application/vnd.github+json", 15*time.Second)
-		if err != nil {
-			return "", -1, err
+type release struct {
+	Name   string `json:"name"`
+	Assets []struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	} `json:"assets"`
+}
+
+func (r release) download(c config, name string, timeout time.Duration) ([]byte, error) {
+	for _, a := range r.Assets {
+		if a.Name == name {
+			return get(a.URL, c.Token, "application/octet-stream", timeout)
 		}
-		var ri struct {
-			DefaultBranch string `json:"default_branch"`
-		}
-		if json.Unmarshal(rb, &ri) != nil || ri.DefaultBranch == "" {
-			return "", -1, fmt.Errorf("не удалось определить ветку по умолчанию")
-		}
-		c.Branch = ri.DefaultBranch
 	}
-	b, err := get(api+"/commits/"+c.Branch, c.Token, "application/vnd.github.sha", 15*time.Second)
+	return nil, fmt.Errorf("в релизе нет файла %s", name)
+}
+
+// Релиз "latest" создаёт GitHub Actions: ServiceUSB-Builder-Pro.exe + payload.zip (скрипты).
+func fetchRelease(c config) (release, error) {
+	var r release
+	b, err := get(apiBase()+"/repos/"+c.Repo+"/releases/tags/latest", c.Token, "application/vnd.github+json", 15*time.Second)
 	if err != nil {
-		return "", -1, err
+		return r, err
 	}
-	sha := strings.TrimSpace(string(b))
-	if old, _ := os.ReadFile(filepath.Join(dir, ".version")); strings.TrimSpace(string(old)) == sha {
-		return sha, -1, nil
+	if err := json.Unmarshal(b, &r); err != nil {
+		return r, err
 	}
-	zb, err := get(api+"/zipball/"+c.Branch, c.Token, "", 10*time.Minute)
+	if r.Name == "" {
+		return r, fmt.Errorf("у релиза latest нет имени")
+	}
+	return r, nil
+}
+
+// updateFiles скачивает скрипты из релиза, если появилась новая сборка.
+// n=-1 — обновление не требовалось.
+func updateFiles(c config, dir string, rel release) (int, error) {
+	if old, _ := os.ReadFile(filepath.Join(dir, ".version")); strings.TrimSpace(string(old)) == rel.Name {
+		return -1, nil
+	}
+	zb, err := rel.download(c, "payload.zip", 5*time.Minute)
 	if err != nil {
-		return "", -1, err
+		return -1, err
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zb), int64(len(zb)))
 	if err != nil {
-		return "", -1, err
-	}
-	prefix := ""
-	if c.Subdir != "" {
-		prefix = strings.Trim(c.Subdir, "/") + "/"
+		return -1, err
 	}
 	n := 0
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		i := strings.Index(f.Name, "/") // отрезаем верхнюю папку архива
-		if i < 0 {
-			continue
-		}
-		rel := path.Clean(f.Name[i+1:])
-		if prefix != "" {
-			if !strings.HasPrefix(rel, prefix) {
-				continue
-			}
-			rel = strings.TrimPrefix(rel, prefix)
-		}
-		if rel == "." || strings.HasPrefix(rel, "..") || path.IsAbs(rel) ||
-			strings.HasPrefix(rel, ".git") || strings.HasPrefix(rel, "launcher/") ||
-			strings.HasSuffix(rel, ".bat") || strings.HasSuffix(rel, ".go") {
+		rel := path.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
+		if f.FileInfo().IsDir() || rel == "." || strings.HasPrefix(rel, "..") || path.IsAbs(rel) || strings.HasSuffix(rel, ".bat") {
 			continue
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return "", -1, err
+			return -1, err
 		}
 		data, err := io.ReadAll(rc)
 		rc.Close()
 		if err != nil {
-			return "", -1, err
+			return -1, err
 		}
 		keep := rel == "tools.json" && !c.OverwriteConfig // пользовательские настройки не затираем
 		if err := writeFile(filepath.Join(dir, filepath.FromSlash(rel)), data, keep); err != nil {
-			return "", -1, err
+			return -1, err
 		}
 		n++
 	}
 	if n == 0 {
-		return "", -1, fmt.Errorf("в репозитории не найдено файлов (subdir=%q)", c.Subdir)
+		return -1, fmt.Errorf("payload.zip пустой")
 	}
-	return sha, n, os.WriteFile(filepath.Join(dir, ".version"), []byte(sha), 0o644)
+	return n, os.WriteFile(filepath.Join(dir, ".version"), []byte(rel.Name), 0o644)
 }
 
-// selfUpdate заменяет сам exe на сборку из релиза "latest" (её делает GitHub Actions).
-func selfUpdate(c config, exe string) (bool, error) {
-	if c.Repo == "" || buildID == "dev" {
+// selfUpdate заменяет сам exe на сборку из релиза latest.
+func selfUpdate(c config, exe string, rel release) (bool, error) {
+	if buildID == "dev" || rel.Name == buildID {
 		return false, nil
 	}
-	b, err := get(apiBase()+"/repos/"+c.Repo+"/releases/tags/latest", c.Token, "application/vnd.github+json", 15*time.Second)
+	data, err := rel.download(c, "ServiceUSB-Builder-Pro.exe", 10*time.Minute)
 	if err != nil {
 		return false, err
 	}
-	var rel struct {
-		Name   string `json:"name"`
-		Assets []struct {
-			Name string `json:"name"`
-			URL  string `json:"url"`
-		} `json:"assets"`
+	if len(data) < 1<<20 || data[0] != 'M' || data[1] != 'Z' {
+		return false, fmt.Errorf("скачанный файл не похож на exe")
 	}
-	if err := json.Unmarshal(b, &rel); err != nil {
+	if err := os.WriteFile(exe+".new", data, 0o755); err != nil {
 		return false, err
 	}
-	if rel.Name == "" || rel.Name == buildID {
-		return false, nil
+	os.Remove(exe + ".old")
+	if err := os.Rename(exe, exe+".old"); err != nil { // запущенный exe можно переименовать
+		return false, err
 	}
-	for _, a := range rel.Assets {
-		if a.Name != "ServiceUSB-Builder-Pro.exe" {
-			continue
-		}
-		data, err := get(a.URL, c.Token, "application/octet-stream", 10*time.Minute)
-		if err != nil {
-			return false, err
-		}
-		if len(data) < 1<<20 || data[0] != 'M' || data[1] != 'Z' {
-			return false, fmt.Errorf("скачанный файл не похож на exe")
-		}
-		if err := os.WriteFile(exe+".new", data, 0o755); err != nil {
-			return false, err
-		}
-		os.Remove(exe + ".old")
-		if err := os.Rename(exe, exe+".old"); err != nil { // запущенный exe можно переименовать
-			return false, err
-		}
-		if err := os.Rename(exe+".new", exe); err != nil {
-			os.Rename(exe+".old", exe)
-			return false, err
-		}
-		return true, nil
+	if err := os.Rename(exe+".new", exe); err != nil {
+		os.Rename(exe+".old", exe)
+		return false, err
 	}
-	return false, nil
+	return true, nil
 }

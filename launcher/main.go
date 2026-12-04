@@ -12,8 +12,6 @@ import (
 // Подставляются при сборке через -ldflags -X (см. .github/workflows/build-exe.yml)
 var (
 	repo    = "" // owner/name
-	branch  = ""
-	subdir  = "" // папка внутри репозитория с .ps1 файлами ("" = корень)
 	buildID = "dev"
 )
 
@@ -37,11 +35,22 @@ func main() {
 
 	updateOnly := len(args) > 0 && args[0] == "--update-only"
 
-	if cfg.selfUpdateOn() && os.Getenv("SUSB_UPDATED") == "" {
-		if ok, err := selfUpdate(cfg, exe); err != nil {
+	// Одна проверка релиза latest на всё: сначала обновляем exe, затем скрипты.
+	var rel release
+	haveRel := false
+	if cfg.Repo != "" && (cfg.selfUpdateOn() || cfg.autoUpdateOn()) {
+		if r, err := fetchRelease(cfg); err != nil {
+			logf(dir, "release: %v", err)
+		} else {
+			rel, haveRel = r, true
+		}
+	}
+
+	if haveRel && cfg.selfUpdateOn() && os.Getenv("SUSB_UPDATED") == "" {
+		if ok, err := selfUpdate(cfg, exe, rel); err != nil {
 			logf(dir, "self-update: %v", err)
 		} else if ok {
-			logf(dir, "exe updated, restarting")
+			logf(dir, "exe updated to %s, restarting", rel.Name)
 			c := exec.Command(exe, args...)
 			c.Env = append(os.Environ(), "SUSB_UPDATED=1")
 			if c.Start() == nil {
@@ -50,17 +59,17 @@ func main() {
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, ".version")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "ServiceUSB-GUI.ps1")); err != nil {
 		if err := extractEmbedded(dir); err != nil {
 			message("ServiceUSB Builder PRO", "Не удалось распаковать файлы в\n"+dir+"\n\n"+err.Error())
 			os.Exit(1)
 		}
 	}
-	if cfg.autoUpdateOn() && cfg.Repo != "" {
-		if sha, n, err := updateFiles(cfg, dir); err != nil {
+	if haveRel && cfg.autoUpdateOn() {
+		if n, err := updateFiles(cfg, dir, rel); err != nil {
 			logf(dir, "update: %v", err)
 		} else if n >= 0 {
-			logf(dir, "files updated to %s (%d files)", sha, n)
+			logf(dir, "files updated to %s (%d files)", rel.Name, n)
 		}
 	}
 	if updateOnly {
@@ -69,17 +78,41 @@ func main() {
 
 	ps := findPowerShell()
 	var cmd *exec.Cmd
-	if len(args) > 0 && args[0] == "--console" {
+	var logFile *os.File
+	switch {
+	case len(args) > 0 && args[0] == "--console":
 		cmd = exec.Command(ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "Build-ServiceUSB.ps1"))
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	} else {
-		cmd = exec.Command(ps, "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "ServiceUSB-GUI.ps1"))
+	case len(args) > 0 && args[0] == "--debug":
+		// GUI с видимым окном PowerShell: ошибки видны сразу
+		cmd = exec.Command("cmd.exe", "/c", ps, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "ServiceUSB-GUI.ps1"), "&", "pause")
+	default:
+		cmd = exec.Command(ps, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "ServiceUSB-GUI.ps1"))
 		cmd.SysProcAttr = hiddenAttr()
+		if f, err := os.Create(filepath.Join(dir, "gui.log")); err == nil {
+			logFile = f
+			cmd.Stdout, cmd.Stderr = f, f
+		}
 	}
 	cmd.Dir = dir
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if logFile != nil {
+		logFile.Close()
+	}
+	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			message("ServiceUSB Builder PRO", "Программа завершилась с ошибкой (код "+itoa(ee.ExitCode())+").")
+			logf(dir, "gui exit code %d", ee.ExitCode())
+			// код 1 скрипт уже сопроводил своим сообщением; остальные — смотрим gui.log
+			tail := ""
+			if b, e := os.ReadFile(filepath.Join(dir, "gui.log")); e == nil && len(b) > 0 {
+				if len(b) > 1500 {
+					b = b[len(b)-1500:]
+				}
+				tail = "\n\n" + string(b)
+			}
+			if ee.ExitCode() != 1 || tail != "" {
+				message("ServiceUSB Builder PRO", "Программа завершилась с ошибкой (код "+itoa(ee.ExitCode())+").\nЖурнал: "+filepath.Join(dir, "gui.log")+tail)
+			}
 		} else {
 			message("ServiceUSB Builder PRO", "Не удалось запустить PowerShell:\n"+err.Error())
 		}

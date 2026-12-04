@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Генерируется в CI (scripts/generate-bundle.ts)
+launcher/payload/*
+!launcher/payload/.gitkeep
+bundle-out/
+payload.zip
+*.exe
