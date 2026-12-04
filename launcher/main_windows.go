@@ -40,4 +40,5 @@ func relaunchAsAdmin(exe, dir string, args []string) {
 		uintptr(unsafe.Pointer(u16(strings.Join(args, " ")))), uintptr(unsafe.Pointer(u16(dir))), 1)
 }
 
-func hiddenAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{HideWindow: true} }
+// CREATE_NO_WINDOW: у GUI нет консоли, а окна сборки, которые он открывает, остаются видимыми.
+func hiddenAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{CreationFlags: 0x08000000} }

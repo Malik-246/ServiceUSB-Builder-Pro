@@ -2121,7 +2121,12 @@ try {
         if ($modeVal -eq '4' -and $targetVal) { $argsList += @('-TargetPath', ('"' + $targetVal + '"')) }
         if ($isResumeRun) { $argsList += @('-Resume', '-NoPrompt') }
 
-        $script:BuildProcess = Start-Process powershell.exe -ArgumentList $argsList -PassThru
+        try {
+            $script:BuildProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argsList -WorkingDirectory $Here -WindowStyle Normal -PassThru
+        } catch {
+            $LblProgressTask.Text = 'Не удалось запустить сборку: ' + $_.Exception.Message
+            return
+        }
         $BtnRun.IsEnabled = $false
         $BtnPause.IsEnabled = $true
         $PrgBuild.Value = 2
@@ -2282,6 +2287,8 @@ try {
         }
 
         if ($script:BuildProcess -ne $null -and $script:BuildProcess.HasExited) {
+            $exitCode = $script:BuildProcess.ExitCode
+            if ($exitCode -ne 0 -and $exitCode -ne $null) { $LblProgressTask.Text = "Сборка завершилась с ошибкой (код $exitCode). Подробности — в окне сборки или в Build-ServiceUSB.ps1." }
             $script:BuildProcess = $null
             $BtnRun.IsEnabled = $true
             $BtnPause.IsEnabled = $false
