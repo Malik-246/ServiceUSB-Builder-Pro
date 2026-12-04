@@ -2116,10 +2116,15 @@ try {
         if (Test-Path $StatusPath) { Remove-Item $StatusPath -Force -ErrorAction SilentlyContinue }
         $cfg | ConvertTo-Json -Depth 6 | Set-Content $CfgPath -Encoding UTF8
 
-        $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ScriptPath + '"'), '-Mode', $modeVal)
-        if ($modeVal -eq '2' -and $targetVal) { $argsList += @('-TargetDrive', ('"' + $targetVal + '"')) }
-        if ($modeVal -eq '4' -and $targetVal) { $argsList += @('-TargetPath', ('"' + $targetVal + '"')) }
-        if ($isResumeRun) { $argsList += @('-Resume', '-NoPrompt') }
+        # Сборка запускается через обёртку: любая ошибка (в т.ч. ошибка параметров или разбора скрипта)
+        # выводится в окне и ждёт Enter, а не закрывает окно мгновенно.
+        function Quote-Ps($v) { return ("'" + ([string]$v -replace "'", "''") + "'") }
+        $callText = '& ' + (Quote-Ps $ScriptPath) + ' -Mode ' + (Quote-Ps $modeVal)
+        if ($modeVal -eq '2' -and $targetVal) { $callText += ' -TargetDrive ' + (Quote-Ps $targetVal) }
+        if ($modeVal -eq '4' -and $targetVal) { $callText += ' -TargetPath ' + (Quote-Ps $targetVal) }
+        if ($isResumeRun) { $callText += ' -Resume -NoPrompt' }
+        $wrapText = 'try { ' + $callText + '; $c = $LASTEXITCODE } catch { Write-Host (''ОШИБКА: '' + $_.Exception.Message) -ForegroundColor Red; Write-Host $_.ScriptStackTrace; Read-Host ''Enter - выход''; exit 1 }; exit $c'
+        $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $wrapText + '"'))
 
         try {
             $script:BuildProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argsList -WorkingDirectory $Here -WindowStyle Normal -PassThru
