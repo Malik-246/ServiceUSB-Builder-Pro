@@ -775,7 +775,7 @@ foreach ($t in $tools) {
         if ($t.type -eq 'office') {
             $pidVal = if ($t.office_product_id) { $t.office_product_id } else { 'ProPlus2024Volume' }
             $chVal  = if ($t.office_channel)    { $t.office_channel }    else { 'PerpetualVL2024' }
-            $officeMarker = "office:$pidVal:$chVal"
+            $officeMarker = "office:$($pidVal):$($chVal)"
             $hasData = Test-Path (Join-Path $dest 'Office\\Data')
             if ($hasData -and ($state[$t.name] -eq $officeMarker) -and -not $t.always) {
                 Say "  офлайн-пакет уже скачан ($officeMarker)" 'DarkGreen'
