@@ -154,7 +154,7 @@ describe('scriptGenerator', () => {
     assert.match(bundle.guiPs1, /StgDownload/);
     assert.match(bundle.guiPs1, /StgExtract/);
     assert.match(bundle.guiPs1, /StgDone/);
-    assert.match(bundle.guiPs1, /iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAABGdBTUEA/);
+    assert.match(bundle.guiPs1, /iVBORw0KGgoAAAANSUhEUg/);
     assert.ok(!bundle.buildPs1.includes(`.Trim("'\\"')`));
     assert.match(bundle.buildPs1, /\.Trim\(\[char\]39, \[char\]34\)/);
   });

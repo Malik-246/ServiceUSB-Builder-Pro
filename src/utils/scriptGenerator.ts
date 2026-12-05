@@ -433,7 +433,7 @@ function Invoke-CurlText($url, $agent, $referer = '') {
     return ((& curl.exe @argsList) -join "\`n")
 }
 
-function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCode = 'download', $stageDesc = '') {
+function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCode = 'download', $stageDesc = '', $pctFile = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exePath
     $escapedArgs = @()
@@ -482,6 +482,26 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
             $dlMb = [Math]::Round($bytes / 1MB, 1)
             $totMb = [double]$script:CurrentToolExpectedMb
             $itemPct = if ($totMb -gt 0 -and $bytes -gt 0) { [int][Math]::Min(99, [Math]::Round(($dlMb / $totMb) * 100)) } else { 0 }
+            $pp = -1
+            if ($pctFile -and (Test-Path $pctFile)) {
+                try {
+                    $pfs = [IO.File]::Open($pctFile, 'Open', 'Read', 'ReadWrite')
+                    try {
+                        $take = [int][Math]::Min(400, $pfs.Length)
+                        if ($take -gt 0) {
+                            [void]$pfs.Seek(-$take, 'End')
+                            $pbuf = New-Object byte[] $take
+                            [void]$pfs.Read($pbuf, 0, $take)
+                            $pm = [regex]::Matches([Text.Encoding]::ASCII.GetString($pbuf), '(\\d{1,3})%')
+                            if ($pm.Count -gt 0) { $pp = [int]$pm[$pm.Count - 1].Groups[1].Value }
+                        }
+                    } finally { $pfs.Close() }
+                } catch {}
+            }
+            if ($stageCode -eq 'extract') {
+                $itemPct = if ($pp -ge 0) { [int][Math]::Min(99, $pp) } else { 0 }
+                $speed = 0; $dlMb = 0; $totMb = 0
+            }
             $totCnt = [Math]::Max(1, $script:TotalToolsCount)
             $basePct = ($script:CurrentDoneCount / $totCnt) * 100.0
             $smoothPct = [int][Math]::Min(99, [Math]::Round($basePct + ($itemPct / 100.0) * (100.0 / $totCnt)))
@@ -489,7 +509,13 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
             Write-GuiStatus $script:CurrentTargetRoot $smoothPct $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' $stageCode $desc $dlMb $totMb $speed $itemPct $script:LastErrorMsg
             $lastUiTime = $now
 
-            if ($bytes -gt 0 -and ($now - $lastLogTime).TotalSeconds -ge 4.5) {
+            if ($stageCode -eq 'extract') {
+                if (($now - $lastLogTime).TotalSeconds -ge 10) {
+                    $ppTxt = if ($pp -ge 0) { "$pp%" } else { 'идёт...' }
+                    Say "  ... распаковка $ppTxt" 'DarkGray'
+                    $lastLogTime = $now
+                }
+            } elseif ($bytes -gt 0 -and ($now - $lastLogTime).TotalSeconds -ge 4.5) {
                 $totPart = if ($totMb -gt 0) { " / $totMb МБ" } else { '' }
                 Say ("  ... {0:N1} МБ{1} · {2:N1} МБ/с" -f $dlMb, $totPart, $speed) 'DarkGray'
                 $lastLogTime = $now
@@ -534,7 +560,12 @@ function Expand-AnyArchive($archivePath, $destDir) {
     }
     try {
         $sz = Ensure-7Zip
-        $code = Invoke-ProcessWithPause $sz @('x', "-o$destDir", '-y', $archivePath) $destDir 'extract' "Распаковка $arcName"
+        $pctFile = Join-Path $env:TEMP 'ServiceUSB-extract.pct'
+        $cmdFile = Join-Path $env:TEMP 'ServiceUSB-extract.cmd'
+        Remove-Item $pctFile -Force -ErrorAction SilentlyContinue
+        $cmdLines = @('@echo off', 'chcp 65001 >nul', ('"' + $sz + '" x "-o' + $destDir + '" -y -bsp1 -bso0 "' + $archivePath + '" > "' + $pctFile + '" 2>&1'))
+        [IO.File]::WriteAllText($cmdFile, ($cmdLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+        $code = Invoke-ProcessWithPause 'cmd.exe' @('/c', $cmdFile) $destDir 'extract' "Распаковка $arcName" $pctFile
         if ($code -eq 0) { return }
         throw "7z код $code"
     } catch {
@@ -575,6 +606,20 @@ function Get-WebFile($url, $outFile, $referer = '') {
     $fName = [IO.Path]::GetFileName($outFile)
     $lastErr = ''
     $sendReferer = (-not [string]::IsNullOrWhiteSpace($referer)) -and ($url -notmatch 'sourceforge\\.net')
+    if ($HasCurl) {
+        try {
+            $hArgs = @('-sIL', '--max-time', '12', '-A', 'Wget/1.21.4')
+            if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
+            if ($sendReferer) { $hArgs += @('-e', $referer) }
+            $hArgs += $url
+            $hdr = (& curl.exe @hArgs 2>$null) -join [Environment]::NewLine
+            $lens = [regex]::Matches($hdr, '(?im)^content-length:\\s*(\\d+)')
+            if ($lens.Count -gt 0) {
+                $realMb = [Math]::Round([double]$lens[$lens.Count - 1].Groups[1].Value / 1MB, 1)
+                if ($realMb -ge 5) { $script:CurrentToolExpectedMb = $realMb }
+            }
+        } catch {}
+    }
     foreach ($agent in @('Wget/1.21.4', $UA)) {
         for ($attempt = 1; $attempt -le $RetryLimit; $attempt++) {
             if (Test-CancelRequested) { throw '__CANCEL_REQUESTED__' }
@@ -664,12 +709,17 @@ function Get-ScrapedLink($page, $pattern, $base) {
 }
 
 function Get-FidoWindowsUrl($winVer, $lang) {
+    if ($script:FidoBlockedMsg) { throw $script:FidoBlockedMsg }
     $fido = Ensure-Fido
     $rawLines = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$fido" -Win $winVer -Rel Latest -Lang $lang -Arch x64 -GetUrl 2>&1)
     $url = ($rawLines | ForEach-Object { "$_" } | Where-Object { $_ -match '^https?://' } | Select-Object -Last 1)
     if ($url) { $url = $url.Trim() } else { $url = '' }
     if (-not ($url -match '^https?://')) {
         $hint = ($rawLines | ForEach-Object { "$_" } | Select-Object -Last 2) -join ' '
+        if ($hint -match 'Sentinel|rejected|blocked|forbidden|403') {
+            $script:FidoBlockedMsg = 'Microsoft отклонил запрос ссылки на ISO Windows (Sentinel). Обычно это блокировка по региону/IP, прокси или VPN. Скачайте ISO вручную со страницы Microsoft — она записана в файл «СКАЧАТЬ ВРУЧНУЮ.txt».'
+            throw $script:FidoBlockedMsg
+        }
         throw "Fido не смог получить ссылку на Windows $winVer ($hint)"
     }
     $file = [IO.Path]::GetFileName(($url -split '\\?')[0])
@@ -2133,6 +2183,7 @@ try {
 
                     <StackPanel DockPanel.Dock="Top">
                         <Button x:Name="NavOverview" Style="{StaticResource NavBtn}" Content="Обзор · Bento"/>
+                        <Button x:Name="NavBuild" Style="{StaticResource NavBtn}" Content="Ход сборки"/>
                         <Button x:Name="NavCatalog" Style="{StaticResource NavBtn}" Content="Каталог программ"/>
                         <Button x:Name="NavHandbook" Style="{StaticResource NavBtn}" Content="Справочник"/>
                     </StackPanel>
@@ -2414,83 +2465,182 @@ try {
                             </Grid>
                         </Border>
 
-                        <!-- CARD 6: LIVE BUILD PROGRESS + STAGE PIPELINE + STREAM LOG -->
-                        <Border Grid.Column="2" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="14">
+                        <!-- CARD 6: COMPACT BUILD STATUS (подробный ход сборки — на странице «Ход сборки») -->
+                        <Border Grid.Column="2" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <DockPanel Grid.Row="0" LastChildFill="False">
+                                    <TextBlock DockPanel.Dock="Left" Text="Ход сборки" FontSize="14.5" FontWeight="Bold" Foreground="#F8FAFC" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="LblMiniPct" DockPanel.Dock="Right" Text="0%" FontSize="22" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <StackPanel Grid.Row="1" VerticalAlignment="Center">
+                                    <ProgressBar x:Name="PrgMini" Height="6" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,10"/>
+                                    <TextBlock x:Name="LblMiniStatus" Text="Готов к запуску. Скорость, графики сети и записи на диск — на странице «Ход сборки»." FontSize="11.5" Foreground="#94A3B8" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="64"/>
+                                </StackPanel>
+                                <Button x:Name="BtnOpenBuildPage" Grid.Row="2" Style="{StaticResource TactileBtn}" Content="Открыть ход сборки" HorizontalAlignment="Left" Padding="14,7" FontSize="11.5"/>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- PAGE: BUILD PROGRESS (кольцо, этапы, графики сети и записи на диск, журнал) -->
+                <Grid x:Name="PnlBuild" Grid.Row="2" Visibility="Collapsed">
+                    <Grid.RenderTransform>
+                        <TranslateTransform Y="0"/>
+                    </Grid.RenderTransform>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- HERO: кольцо общего прогресса + текущий модуль -->
+                    <Border Grid.Row="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="22,18">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="176"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" Width="150" Height="150" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                <Ellipse Width="150" Height="150" Stroke="#1B2B52" StrokeThickness="12"/>
+                                <Path x:Name="RingArc" Width="150" Height="150" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="None" Stroke="#38BDF8" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Ellipse x:Name="RingSpin" Width="172" Height="172" Stroke="#7DD3FC" StrokeThickness="2.4" StrokeDashArray="0.6 9" StrokeDashCap="Round" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                                    <Ellipse.RenderTransform>
+                                        <RotateTransform x:Name="RingSpinRot" Angle="0"/>
+                                    </Ellipse.RenderTransform>
+                                </Ellipse>
+                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <TextBlock x:Name="LblProgressPct" Text="0%" FontSize="34" FontWeight="Bold" Foreground="#F8FAFC" HorizontalAlignment="Center"/>
+                                    <TextBlock Text="общий прогресс" FontSize="10.5" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <StackPanel x:Name="BrdCurrentOp" Grid.Column="1" VerticalAlignment="Center">
+                                <DockPanel LastChildFill="True">
+                                    <TextBlock x:Name="LblItemPct" DockPanel.Dock="Right" Text="0%" FontSize="18" FontWeight="Bold" Foreground="#7DD3FC" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                    <Ellipse x:Name="ElpStagePulse" DockPanel.Dock="Left" Width="10" Height="10" Fill="#38BDF8" Margin="0,0,9,0" VerticalAlignment="Center" Opacity="0.55"/>
+                                    <TextBlock x:Name="LblCurrentApp" Text="Текущий модуль: ожидание" FontSize="19" FontWeight="Bold" Foreground="#F8FAFC" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock x:Name="LblCurrentStats" Text="Нажмите «Запустить сборку»" FontSize="12.5" Foreground="#7DD3FC" TextTrimming="CharacterEllipsis" Margin="0,5,0,10"/>
+                                <Grid Height="8" ClipToBounds="True">
+                                    <ProgressBar x:Name="PrgItem" Height="8" Minimum="0" Maximum="100" Value="0" Background="#B8060D1D" Foreground="#22D3EE" BorderThickness="0"/>
+                                    <Border x:Name="RectSweep" Width="76" Height="8" HorizontalAlignment="Left" Visibility="Collapsed" IsHitTestVisible="False">
+                                        <Border.RenderTransform>
+                                            <TranslateTransform x:Name="SweepShift" X="-80"/>
+                                        </Border.RenderTransform>
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                <GradientStop Color="#88E0F2FE" Offset="0.5"/>
+                                                <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
+                                </Grid>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border x:Name="StgPrepare" Grid.Column="0" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="8" Padding="4,4" Margin="0,0,5,0">
+                                        <TextBlock x:Name="TxtStgPrepare" Text="1. Поиск" FontSize="10.5" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <Border x:Name="StgDownload" Grid.Column="1" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="8" Padding="4,4" Margin="0,0,5,0">
+                                        <TextBlock x:Name="TxtStgDownload" Text="2. Скачка" FontSize="10.5" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <Border x:Name="StgExtract" Grid.Column="2" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="8" Padding="4,4" Margin="0,0,5,0">
+                                        <TextBlock x:Name="TxtStgExtract" Text="3. Установка" FontSize="10.5" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                    </Border>
+                                    <Border x:Name="StgDone" Grid.Column="3" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="8" Padding="4,4">
+                                        <TextBlock x:Name="TxtStgDone" Text="4. Готово" FontSize="10.5" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                    </Border>
+                                </Grid>
+                                <TextBlock x:Name="LblProgressTask" Text="При паузе все .part/.aria2 файлы сохраняются." FontSize="11" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" Margin="0,9,0,0"/>
+                                <Border x:Name="BrdBuildError" Visibility="Collapsed" Background="#90450A0A" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="9,6" Margin="0,8,0,0">
+                                    <TextBlock x:Name="LblBuildError" Text="" FontSize="11" Foreground="#FECACA" TextWrapping="Wrap" MaxHeight="48"/>
+                                </Border>
+                                <ProgressBar x:Name="PrgBuild" Visibility="Collapsed" Height="4" Minimum="0" Maximum="100" Value="0"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- ГРАФИКИ: сеть и запись на диск -->
+                    <Grid Grid.Row="1" Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16,12" Margin="0,0,6,0">
+                            <Grid>
+                                <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
                                 <DockPanel Grid.Row="0" LastChildFill="False">
-                                    <TextBlock DockPanel.Dock="Left" Text="Поток сборки и докачка" FontSize="14.5" FontWeight="Bold" Foreground="#F8FAFC" VerticalAlignment="Center"/>
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="BtnOpenLog" Style="{StaticResource TactileBtn}" Content="Открыть лог" Padding="10,4" FontSize="11" Margin="0,0,8,0"/>
-                                        <TextBlock x:Name="LblProgressPct" Text="0%" FontSize="14" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                    <StackPanel DockPanel.Dock="Left">
+                                        <TextBlock Text="Загрузка из сети" FontSize="12.5" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock x:Name="LblNetNow" Text="0.0 МБ/с" FontSize="24" FontWeight="Bold" Foreground="#22D3EE"/>
                                     </StackPanel>
+                                    <TextBlock x:Name="LblNetPeak" DockPanel.Dock="Right" Text="пик 0.0" FontSize="11" Foreground="#64748B" VerticalAlignment="Top" Margin="0,3,0,0"/>
                                 </DockPanel>
-                                <StackPanel Grid.Row="1" Margin="0,7,0,0">
-                                    <ProgressBar x:Name="PrgBuild" Height="7" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,7"/>
-
-                                    <!-- Animated Download Stage Strip -->
-                                    <Grid Margin="0,0,0,7">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <Border x:Name="StgPrepare" Grid.Column="0" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3" Margin="0,0,4,0">
-                                            <TextBlock x:Name="TxtStgPrepare" Text="1. Поиск" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
-                                        </Border>
-                                        <Border x:Name="StgDownload" Grid.Column="1" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3" Margin="0,0,4,0">
-                                            <TextBlock x:Name="TxtStgDownload" Text="2. Скачка" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
-                                        </Border>
-                                        <Border x:Name="StgExtract" Grid.Column="2" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3" Margin="0,0,4,0">
-                                            <TextBlock x:Name="TxtStgExtract" Text="3. Установка" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
-                                        </Border>
-                                        <Border x:Name="StgDone" Grid.Column="3" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3">
-                                            <TextBlock x:Name="TxtStgDone" Text="4. Готово" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
-                                        </Border>
-                                    </Grid>
-
-                                    <!-- Current App / ISO Live Box -->
-                                    <Border x:Name="BrdCurrentOp" Background="#9E0B162C" BorderBrush="#2D4A78" BorderThickness="1" CornerRadius="10" Padding="9,7" Margin="0,0,0,6">
-                                        <StackPanel>
-                                            <DockPanel LastChildFill="True">
-                                                <Ellipse x:Name="ElpStagePulse" DockPanel.Dock="Left" Width="8" Height="8" Fill="#38BDF8" Margin="0,0,7,0" VerticalAlignment="Center" Opacity="0.45"/>
-                                                <TextBlock x:Name="LblItemPct" DockPanel.Dock="Right" Text="0%" FontSize="11" FontWeight="Bold" Foreground="#7DD3FC" Margin="6,0,0,0" VerticalAlignment="Center"/>
-                                                <TextBlock x:Name="LblCurrentApp" Text="Текущий модуль: ожидание" FontSize="11.5" FontWeight="SemiBold" Foreground="#F8FAFC" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                            </DockPanel>
-                                            <Grid Margin="0,5,0,5" Height="6" ClipToBounds="True">
-                                                <ProgressBar x:Name="PrgItem" Height="6" Minimum="0" Maximum="100" Value="0" Background="#B8060D1D" Foreground="#22D3EE" BorderThickness="0"/>
-                                                <Border x:Name="RectSweep" Width="76" Height="6" HorizontalAlignment="Left" Visibility="Collapsed" IsHitTestVisible="False">
-                                                    <Border.RenderTransform>
-                                                        <TranslateTransform x:Name="SweepShift" X="-80"/>
-                                                    </Border.RenderTransform>
-                                                    <Border.Background>
-                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                                            <GradientStop Color="#00FFFFFF" Offset="0"/>
-                                                            <GradientStop Color="#88E0F2FE" Offset="0.5"/>
-                                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
-                                                        </LinearGradientBrush>
-                                                    </Border.Background>
-                                                </Border>
-                                            </Grid>
-                                            <TextBlock x:Name="LblCurrentStats" Text="Нажмите «Запустить сборку»" FontSize="10.5" Foreground="#7DD3FC" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock x:Name="LblProgressTask" Text="При паузе все .part/.aria2 файлы сохраняются." FontSize="10.5" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </Border>
-
-                                    <!-- Error Alert Banner -->
-                                    <Border x:Name="BrdBuildError" Visibility="Collapsed" Background="#90450A0A" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="8,5" Margin="0,0,0,5">
-                                        <TextBlock x:Name="LblBuildError" Text="" FontSize="10.5" Foreground="#FECACA" TextWrapping="Wrap" MaxHeight="34"/>
-                                    </Border>
-                                </StackPanel>
-                                <TextBox x:Name="TxtBuildLog" Grid.Row="2" Margin="0,2,0,0" MinHeight="75" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="10.5" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
+                                <Border Grid.Row="1" Margin="0,8,0,0" Background="#700B162C" CornerRadius="10" ClipToBounds="True">
+                                    <Canvas x:Name="CnvNet" MinHeight="80" ClipToBounds="True">
+                                        <Polygon x:Name="PolyNetFill">
+                                            <Polygon.Fill>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                    <GradientStop Color="#6622D3EE" Offset="0"/>
+                                                    <GradientStop Color="#0022D3EE" Offset="1"/>
+                                                </LinearGradientBrush>
+                                            </Polygon.Fill>
+                                        </Polygon>
+                                        <Polyline x:Name="PolyNetLine" Stroke="#22D3EE" StrokeThickness="2" StrokeLineJoin="Round"/>
+                                    </Canvas>
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <Border Grid.Column="1" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16,12" Margin="6,0,0,0">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+                                <DockPanel Grid.Row="0" LastChildFill="False">
+                                    <StackPanel DockPanel.Dock="Left">
+                                        <TextBlock x:Name="LblDiskTitle" Text="Запись на диск / флешку" FontSize="12.5" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock x:Name="LblDiskNow" Text="0.0 МБ/с" FontSize="24" FontWeight="Bold" Foreground="#34D399"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="LblDiskPeak" DockPanel.Dock="Right" Text="пик 0.0" FontSize="11" Foreground="#64748B" VerticalAlignment="Top" Margin="0,3,0,0"/>
+                                </DockPanel>
+                                <Border Grid.Row="1" Margin="0,8,0,0" Background="#700B162C" CornerRadius="10" ClipToBounds="True">
+                                    <Canvas x:Name="CnvDisk" MinHeight="80" ClipToBounds="True">
+                                        <Polygon x:Name="PolyDiskFill">
+                                            <Polygon.Fill>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                    <GradientStop Color="#6634D399" Offset="0"/>
+                                                    <GradientStop Color="#0034D399" Offset="1"/>
+                                                </LinearGradientBrush>
+                                            </Polygon.Fill>
+                                        </Polygon>
+                                        <Polyline x:Name="PolyDiskLine" Stroke="#34D399" StrokeThickness="2" StrokeLineJoin="Round"/>
+                                    </Canvas>
+                                </Border>
                             </Grid>
                         </Border>
                     </Grid>
+
+                    <!-- ЖУРНАЛ (свёрнут по умолчанию) -->
+                    <Expander Grid.Row="2" Header="Журнал сборки" Foreground="#CBD5E1" IsExpanded="False" Margin="0,10,0,0">
+                        <Grid Margin="0,6,0,0">
+                            <TextBox x:Name="TxtBuildLog" Height="150" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="10.5" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
+                            <Button x:Name="BtnOpenLog" Style="{StaticResource TactileBtn}" Content="Открыть лог" Padding="10,4" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,22,0"/>
+                        </Grid>
+                    </Expander>
                 </Grid>
 
                 <!-- PAGE 2: FULL TOOL CATALOG -->
@@ -2608,7 +2758,7 @@ try {
     $Window = [Windows.Markup.XamlReader]::Load($Reader)
 
     # Встроенная современная Fluent-иконка приложения (шапка окна, диалоги и панель задач)
-    $IconPngBase64 = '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'
+    $IconPngBase64 = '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'
     try {
         $iconBytes = [Convert]::FromBase64String($IconPngBase64)
         $iconMs = New-Object System.IO.MemoryStream(,$iconBytes)
@@ -2716,6 +2866,26 @@ try {
     $LblProgressTask   = $Window.FindName('LblProgressTask')
     $LblProgressPct    = $Window.FindName('LblProgressPct')
     $TxtBuildLog       = $Window.FindName('TxtBuildLog')
+    $NavBuild          = $Window.FindName('NavBuild')
+    $PnlBuild          = $Window.FindName('PnlBuild')
+    $RingArc           = $Window.FindName('RingArc')
+    $RingSpin          = $Window.FindName('RingSpin')
+    $RingSpinRot       = $Window.FindName('RingSpinRot')
+    $LblMiniPct        = $Window.FindName('LblMiniPct')
+    $PrgMini           = $Window.FindName('PrgMini')
+    $LblMiniStatus     = $Window.FindName('LblMiniStatus')
+    $BtnOpenBuildPage  = $Window.FindName('BtnOpenBuildPage')
+    $CnvNet            = $Window.FindName('CnvNet')
+    $PolyNetFill       = $Window.FindName('PolyNetFill')
+    $PolyNetLine       = $Window.FindName('PolyNetLine')
+    $LblNetNow         = $Window.FindName('LblNetNow')
+    $LblNetPeak        = $Window.FindName('LblNetPeak')
+    $CnvDisk           = $Window.FindName('CnvDisk')
+    $PolyDiskFill      = $Window.FindName('PolyDiskFill')
+    $PolyDiskLine      = $Window.FindName('PolyDiskLine')
+    $LblDiskNow        = $Window.FindName('LblDiskNow')
+    $LblDiskPeak       = $Window.FindName('LblDiskPeak')
+    $LblDiskTitle      = $Window.FindName('LblDiskTitle')
 
     $cfg = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $script:IsSyncingUi = $false
@@ -2785,6 +2955,13 @@ try {
                 $pulse.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
                 $ElpStagePulse.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $pulse)
 
+                $RingSpin.Opacity = 0.9
+                $spin = New-Object System.Windows.Media.Animation.DoubleAnimation
+                $spin.From = 0.0; $spin.To = 360.0
+                $spin.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(5200))
+                $spin.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+                $RingSpinRot.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $spin)
+
                 $RectSweep.Visibility = [System.Windows.Visibility]::Visible
                 $sweep = New-Object System.Windows.Media.Animation.DoubleAnimation
                 $sweep.From = -80.0; $sweep.To = 340.0
@@ -2794,6 +2971,8 @@ try {
             } else {
                 $ElpStagePulse.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
                 $ElpStagePulse.Opacity = 0.55
+                $RingSpinRot.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null)
+                $RingSpin.Opacity = 0
                 $SweepShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
                 $RectSweep.Visibility = [System.Windows.Visibility]::Collapsed
             }
@@ -2854,11 +3033,12 @@ try {
         $PnlOverview.Visibility = if ($tabName -eq 'overview') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $PnlCatalog.Visibility  = if ($tabName -eq 'catalog') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $PnlHandbook.Visibility = if ($tabName -eq 'handbook') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $PnlBuild.Visibility    = if ($tabName -eq 'build') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
 
-        $activePanel = if ($tabName -eq 'overview') { $PnlOverview } elseif ($tabName -eq 'catalog') { $PnlCatalog } else { $PnlHandbook }
+        $activePanel = if ($tabName -eq 'overview') { $PnlOverview } elseif ($tabName -eq 'build') { $PnlBuild } elseif ($tabName -eq 'catalog') { $PnlCatalog } else { $PnlHandbook }
         Invoke-PanelReveal $activePanel 10
 
-        $titleMap = @{ 'overview' = 'Обзор'; 'catalog' = 'Каталог программ'; 'handbook' = 'Справочник сервисника' }
+        $titleMap = @{ 'overview' = 'Обзор'; 'build' = 'Ход сборки'; 'catalog' = 'Каталог программ'; 'handbook' = 'Справочник сервисника' }
         $LblPageTitle.Text = $titleMap[$tabName]
 
         $bc = New-Object System.Windows.Media.BrushConverter
@@ -2871,6 +3051,7 @@ try {
 
         foreach ($pair in @(
             @($NavOverview, 'overview'),
+            @($NavBuild,    'build'),
             @($NavCatalog,  'catalog'),
             @($NavHandbook, 'handbook')
         )) {
@@ -3222,6 +3403,8 @@ try {
         $BtnRun.IsEnabled = $false
         $BtnPause.IsEnabled = $true
         $BtnCancel.IsEnabled = $true
+        Reset-Graphs
+        Set-ActiveNav 'build'
         $BrdBuildError.Visibility = [System.Windows.Visibility]::Collapsed
         $LblBuildError.Text = ''
         $PrgBuild.Value = 2
@@ -3254,6 +3437,8 @@ try {
     $NavOverview.Add_Click({ Set-ActiveNav 'overview' })
     $NavCatalog.Add_Click({ Set-ActiveNav 'catalog'; Refresh-CatalogList })
     $NavHandbook.Add_Click({ Set-ActiveNav 'handbook' })
+    $NavBuild.Add_Click({ Set-ActiveNav 'build' })
+    $BtnOpenBuildPage.Add_Click({ Set-ActiveNav 'build' })
     $BtnGoCatalog.Add_Click({ Set-ActiveNav 'catalog'; Refresh-CatalogList })
     $BtnHandbookCard.Add_Click({ Open-HandbookFile })
     $BtnOpenHandbook.Add_Click({ Open-HandbookFile })
@@ -3519,7 +3704,153 @@ try {
 
     $Timer = New-Object System.Windows.Threading.DispatcherTimer
     $Timer.Interval = [TimeSpan]::FromMilliseconds(600)
+    # ---------- Кольцо прогресса, мини-карточка и графики ----------
+    $script:NetHist = New-Object 'System.Collections.Generic.List[double]'
+    $script:DiskHist = New-Object 'System.Collections.Generic.List[double]'
+    $script:NetPeak = 0.0
+    $script:DiskPeak = 0.0
+    $script:LastNetBytes = -1
+    $script:LastNetTime = $null
+    $script:DiskCtr = $null
+    $script:DiskCtrInst = ''
+    $script:LastTarget = ''
+    $script:LastStatusSpeed = 0.0
+
+    function Update-Ring($pct) {
+        try {
+            $p = [Math]::Max(0.0, [Math]::Min(99.95, [double]$pct))
+            if ($p -le 0.2) { $RingArc.Data = $null; return }
+            $ang = $p / 100.0 * 2.0 * [Math]::PI
+            $r = 69.0; $c = 75.0
+            $x = $c + $r * [Math]::Sin($ang)
+            $y = $c - $r * [Math]::Cos($ang)
+            $large = if ($p -gt 50) { 1 } else { 0 }
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            $d = [string]::Format($inv, 'M {0},{1} A {2},{2} 0 {3} 1 {4},{5}', $c, ($c - $r), $r, $large, $x, $y)
+            $RingArc.Data = [System.Windows.Media.Geometry]::Parse($d)
+        } catch {}
+    }
+
+    function Sync-MiniCard {
+        try {
+            $LblMiniPct.Text = $LblProgressPct.Text
+            $PrgMini.Value = $PrgBuild.Value
+            Update-Ring $PrgBuild.Value
+            if ($script:BuildProcess -ne $null -or $PrgBuild.Value -gt 0) {
+                $LblMiniStatus.Text = ([string]$LblCurrentApp.Text + ' · ' + [string]$LblCurrentStats.Text)
+            }
+        } catch {}
+    }
+
+    function Get-NetRxBytes {
+        $sum = [int64]0
+        try {
+            foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+                if ($n.OperationalStatus -eq [System.Net.NetworkInformation.OperationalStatus]::Up -and
+                    $n.NetworkInterfaceType -ne [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback -and
+                    $n.NetworkInterfaceType -ne [System.Net.NetworkInformation.NetworkInterfaceType]::Tunnel) {
+                    try { $sum += $n.GetIPv4Statistics().BytesReceived } catch {}
+                }
+            }
+        } catch {}
+        return $sum
+    }
+
+    function Get-DiskWriteMbps {
+        $t = [string]$script:LastTarget
+        if ($t -notmatch '^[A-Za-z]:') { return $null }
+        $inst = $t.Substring(0, 1).ToUpper() + ':'
+        try {
+            if ($script:DiskCtrInst -ne $inst) {
+                if ($script:DiskCtr) { try { $script:DiskCtr.Dispose() } catch {} }
+                $script:DiskCtr = New-Object System.Diagnostics.PerformanceCounter('LogicalDisk', 'Disk Write Bytes/sec', $inst)
+                $script:DiskCtrInst = $inst
+                [void]$script:DiskCtr.NextValue()
+                return 0.0
+            }
+            return [Math]::Round($script:DiskCtr.NextValue() / 1MB, 2)
+        } catch {
+            $script:DiskCtr = $null
+            $script:DiskCtrInst = ''
+            return $null
+        }
+    }
+
+    function Draw-Spark($line, $fill, $canvas, $vals) {
+        try {
+            $w = $canvas.ActualWidth; $h = $canvas.ActualHeight
+            if ($w -lt 20 -or $h -lt 20 -or $vals.Count -lt 2) { return }
+            $mx = 1.0
+            foreach ($v in $vals) { if ($v -gt $mx) { $mx = $v } }
+            $mx = $mx * 1.2
+            $n = 60
+            $step = $w / ($n - 1)
+            $off = $n - $vals.Count
+            $pts = New-Object System.Windows.Media.PointCollection
+            $fpts = New-Object System.Windows.Media.PointCollection
+            $fpts.Add([System.Windows.Point]::new([double]($off * $step), [double]$h))
+            for ($i = 0; $i -lt $vals.Count; $i++) {
+                $x = [double](($off + $i) * $step)
+                $y = [double]($h - 4 - (($vals[$i] / $mx) * ($h - 10)))
+                $pt = [System.Windows.Point]::new($x, $y)
+                $pts.Add($pt); $fpts.Add($pt)
+            }
+            $fpts.Add([System.Windows.Point]::new([double](($n - 1) * $step), [double]$h))
+            $line.Points = $pts
+            $fill.Points = $fpts
+        } catch {}
+    }
+
+    function Reset-Graphs {
+        $script:NetHist.Clear(); $script:DiskHist.Clear()
+        $script:NetPeak = 0.0; $script:DiskPeak = 0.0
+        $script:LastNetBytes = -1; $script:LastNetTime = $null
+        $script:DiskCtrInst = ''
+        try {
+            $PolyNetLine.Points = $null; $PolyNetFill.Points = $null
+            $PolyDiskLine.Points = $null; $PolyDiskFill.Points = $null
+            $LblNetNow.Text = '0.0 МБ/с'; $LblDiskNow.Text = '0.0 МБ/с'
+            $LblNetPeak.Text = 'пик 0.0'; $LblDiskPeak.Text = 'пик 0.0'
+        } catch {}
+    }
+
+    function Update-Graphs {
+        try {
+            $now = [DateTime]::UtcNow
+            $rx = Get-NetRxBytes
+            $netMb = 0.0
+            if ($script:LastNetBytes -ge 0 -and $script:LastNetTime -ne $null) {
+                $dt = [Math]::Max(0.2, ($now - $script:LastNetTime).TotalSeconds)
+                $netMb = [Math]::Max(0.0, ($rx - $script:LastNetBytes) / 1MB / $dt)
+            }
+            $script:LastNetBytes = $rx
+            $script:LastNetTime = $now
+
+            $diskMb = Get-DiskWriteMbps
+            $viaCounter = ($diskMb -ne $null)
+            if (-not $viaCounter) { $diskMb = [double]$script:LastStatusSpeed }
+
+            $script:NetHist.Add([double]$netMb)
+            $script:DiskHist.Add([double]$diskMb)
+            while ($script:NetHist.Count -gt 60) { $script:NetHist.RemoveAt(0) }
+            while ($script:DiskHist.Count -gt 60) { $script:DiskHist.RemoveAt(0) }
+            if ($netMb -gt $script:NetPeak) { $script:NetPeak = $netMb }
+            if ($diskMb -gt $script:DiskPeak) { $script:DiskPeak = $diskMb }
+
+            $LblNetNow.Text = ('{0:N1} МБ/с' -f $netMb)
+            $LblNetPeak.Text = ('пик {0:N1}' -f $script:NetPeak)
+            $LblDiskNow.Text = ('{0:N1} МБ/с' -f $diskMb)
+            $LblDiskPeak.Text = ('пик {0:N1}' -f $script:DiskPeak)
+            $LblDiskTitle.Text = if ($viaCounter) { 'Запись на диск / флешку' } else { 'Запись на диск (по ходу загрузки)' }
+
+            Draw-Spark $PolyNetLine $PolyNetFill $CnvNet $script:NetHist
+            Draw-Spark $PolyDiskLine $PolyDiskFill $CnvDisk $script:DiskHist
+        } catch {}
+    }
+
     $Timer.Add_Tick({
+        Sync-MiniCard
+        if ($script:BuildProcess -ne $null) { Update-Graphs }
         if ($script:UpdateCheckTask -ne $null -and $script:UpdateCheckTask.IsCompleted) {
             $t = $script:UpdateCheckTask
             $script:UpdateCheckTask = $null
@@ -3589,6 +3920,8 @@ try {
                     $LblCurrentApp.Text = [string]$st.current
                 }
                 $stgCode = if ($st.stage) { [string]$st.stage } else { 'prepare' }
+                $script:LastTarget = [string]$st.target
+                $script:LastStatusSpeed = if ($st.speedMbps) { [double]$st.speedMbps } else { 0.0 }
                 $stState = if ($st.state) { [string]$st.state } else { 'running' }
                 Update-StagePills $stgCode $stState
 
