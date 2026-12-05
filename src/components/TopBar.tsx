@@ -3,7 +3,6 @@ import {
   BookOpen,
   Download,
   FileCode2,
-  HardDriveDownload,
   LayoutGrid,
   Package,
   PlayCircle,
@@ -54,9 +53,11 @@ export function SideNav({
           onClick={() => onTabChange('overview')}
           className="flex w-full items-center justify-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-white/5 lg:justify-start cursor-pointer"
         >
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-b from-sky-400 to-blue-600 text-white shadow-lg shadow-blue-500/30">
-            <HardDriveDownload className="h-4.5 w-4.5" />
-          </span>
+          <img
+            src="/favicon.svg"
+            alt="ServiceUSB Studio"
+            className="h-9 w-9 shrink-0 rounded-xl shadow-lg shadow-blue-500/30 object-cover"
+          />
           <div className="hidden min-w-0 lg:block">
             <p className="truncate text-sm font-semibold tracking-tight text-white">
               ServiceUSB
@@ -135,9 +136,10 @@ export function TopBar({
           <button
             type="button"
             onClick={() => onTabChange('overview')}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-b from-sky-400 to-blue-600 text-white shadow-md md:hidden cursor-pointer"
+            aria-label="ServiceUSB Studio"
+            className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg shadow-md md:hidden cursor-pointer"
           >
-            <HardDriveDownload className="h-4 w-4" />
+            <img src="/favicon.svg" alt="ServiceUSB Studio" className="h-8 w-8 object-cover" />
           </button>
           <div className="flex items-baseline gap-2.5 truncate">
             <span className="text-sm font-semibold tracking-tight text-white sm:text-base">

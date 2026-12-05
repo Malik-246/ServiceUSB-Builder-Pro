@@ -133,6 +133,28 @@ describe('scriptGenerator', () => {
     assert.match(bundle.handbookHtml, /Справочник сервисника/);
     assert.match(bundle.handbookHtml, /CrystalDiskInfo/);
     assert.match(bundle.handbookHtml, /Office 2021/);
+
+    // New telemetry, Schannel TLS/HTTP1.1, cancel.flag, live UI stage strip & modern Fluent icon checks
+    assert.match(bundle.buildPs1, /--ssl-no-revoke/);
+    assert.match(bundle.buildPs1, /--http1\.1/);
+    assert.match(bundle.buildPs1, /cancel\.flag/);
+    assert.match(bundle.buildPs1, /Test-CancelRequested/);
+    assert.match(bundle.buildPs1, /Get-WatchBytes/);
+    assert.match(bundle.buildPs1, /downloadedMb/);
+    assert.match(bundle.buildPs1, /speedMbps/);
+    assert.match(bundle.buildPs1, /itemPercent/);
+    assert.match(bundle.buildPs1, /lastError/);
+    assert.match(bundle.guiPs1, /BtnCancel/);
+    assert.match(bundle.guiPs1, /BtnOpenLog/);
+    assert.match(bundle.guiPs1, /BrdCurrentOp/);
+    assert.match(bundle.guiPs1, /PrgItem/);
+    assert.match(bundle.guiPs1, /RectSweep/);
+    assert.match(bundle.guiPs1, /BrdBuildError/);
+    assert.match(bundle.guiPs1, /StgPrepare/);
+    assert.match(bundle.guiPs1, /StgDownload/);
+    assert.match(bundle.guiPs1, /StgExtract/);
+    assert.match(bundle.guiPs1, /StgDone/);
+    assert.match(bundle.guiPs1, /iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAABGdBTUEA/);
   });
 });
 

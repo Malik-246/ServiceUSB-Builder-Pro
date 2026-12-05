@@ -145,28 +145,50 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072 } catch {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
 $OutputEncoding = [System.Text.Encoding]::UTF8
 try { [Console]::InputEncoding  = [System.Text.Encoding]::UTF8 } catch {}
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 try { [Console]::Title = 'ServiceUSB Builder PRO v2.1' } catch {}
 
-$Here          = Split-Path -Parent $MyInvocation.MyCommand.Path
-$UA            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0 Safari/537.36'
-$HasCurl       = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)
-$HasWinget     = [bool](Get-Command winget.exe -ErrorAction SilentlyContinue)
-$IsGuiChild    = ($env:SUSB_GUI -eq '1')
-$Stopwatch     = [System.Diagnostics.Stopwatch]::StartNew()
-$HerePauseFlag = Join-Path $Here 'pause.flag'
-$HereSession   = Join-Path $Here 'last-session.json'
-$HereStatus    = Join-Path $Here 'live-status.json'
-$script:TargetPauseFlag = ''
-$script:PauseRequested  = $false
+$Here           = Split-Path -Parent $MyInvocation.MyCommand.Path
+$UA             = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0 Safari/537.36'
+$HasCurl        = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)
+$HasSchannelCurl = $false
+if ($HasCurl) {
+    try {
+        $cv = (& curl.exe --version 2>&1) -join ' '
+        if ($cv -match 'Schannel|WinSSL') { $HasSchannelCurl = $true }
+    } catch {}
+}
+$HasWinget      = [bool](Get-Command winget.exe -ErrorAction SilentlyContinue)
+$IsGuiChild     = ($env:SUSB_GUI -eq '1')
+$Stopwatch      = [System.Diagnostics.Stopwatch]::StartNew()
+$HerePauseFlag  = Join-Path $Here 'pause.flag'
+$HereCancelFlag = Join-Path $Here 'cancel.flag'
+$HereSession    = Join-Path $Here 'last-session.json'
+$HereStatus     = Join-Path $Here 'live-status.json'
+$script:TargetPauseFlag   = ''
+$script:TargetCancelFlag  = ''
+$script:PauseRequested    = $false
+$script:CancelRequested   = $false
+$script:CurrentTargetRoot = ''
+$script:CurrentToolName   = ''
+$script:CurrentToolExpectedMb = 0
+$script:CurrentDoneCount  = 0
+$script:TotalToolsCount   = 0
+$script:LastErrorMsg      = ''
 
 Get-ChildItem $Here -Recurse -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
-if (Test-Path $HerePauseFlag) { Remove-Item $HerePauseFlag -Force -ErrorAction SilentlyContinue }
+if (Test-Path $HerePauseFlag)  { Remove-Item $HerePauseFlag  -Force -ErrorAction SilentlyContinue }
+if (Test-Path $HereCancelFlag) { Remove-Item $HereCancelFlag -Force -ErrorAction SilentlyContinue }
 
-function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
+function Say($text, $color = 'Gray') {
+    Write-Host $text -ForegroundColor $color
+    try { [Console]::Out.Flush() } catch {}
+}
 function Title($text) {
     Say ''
     Say ('=' * 66) 'DarkCyan'
@@ -182,26 +204,33 @@ function Ask-YesNo($question, $default = $true) {
     return ($a -match '^(д|y|да|yes)')
 }
 
-function Test-PauseRequested {
-    if ($script:PauseRequested) { return $true }
-    if (Test-Path $HerePauseFlag) {
-        $script:PauseRequested = $true
-        return $true
+function Poll-ControlFlags {
+    if ((Test-Path $HereCancelFlag) -or ($script:TargetCancelFlag -and (Test-Path $script:TargetCancelFlag))) {
+        $script:CancelRequested = $true
     }
-    if ($script:TargetPauseFlag -and (Test-Path $script:TargetPauseFlag)) {
+    if ((Test-Path $HerePauseFlag) -or ($script:TargetPauseFlag -and (Test-Path $script:TargetPauseFlag))) {
         $script:PauseRequested = $true
-        return $true
     }
     try {
         if ([Console]::KeyAvailable) {
             $k = [Console]::ReadKey($true)
-            if ($k.Key -eq [ConsoleKey]::P -or $k.KeyChar -eq 'p' -or $k.KeyChar -eq 'P' -or $k.KeyChar -eq 'з' -or $k.KeyChar -eq 'З') {
+            if ($k.Key -eq [ConsoleKey]::Escape) {
+                $script:CancelRequested = $true
+            } elseif ($k.Key -eq [ConsoleKey]::P -or $k.KeyChar -eq 'p' -or $k.KeyChar -eq 'P' -or $k.KeyChar -eq 'з' -or $k.KeyChar -eq 'З') {
                 $script:PauseRequested = $true
-                return $true
             }
         }
     } catch {}
-    return $false
+}
+
+function Test-CancelRequested {
+    Poll-ControlFlags
+    return $script:CancelRequested
+}
+
+function Test-PauseRequested {
+    Poll-ControlFlags
+    return $script:PauseRequested
 }
 
 function Save-SessionCheckpoint($targetRoot, $modeVal, $statusVal, $doneCount, $totalCount, $lastToolName) {
@@ -227,23 +256,54 @@ function Save-SessionCheckpoint($targetRoot, $modeVal, $statusVal, $doneCount, $
     } catch {}
 }
 
-function Write-GuiStatus($targetRoot, $pct, $currentName, $doneCount, $totalCount, $stateLabel) {
+function Write-GuiStatus($targetRoot, $pct, $currentName, $doneCount, $totalCount, $stateLabel, $stage = 'prepare', $stageText = '', $downloadedMb = 0, $totalMb = 0, $speedMbps = 0, $itemPercent = -1, $lastError = '') {
     try {
+        $calcItemPct = $itemPercent
+        if ($calcItemPct -lt 0) {
+            if ($stateLabel -eq 'completed') { $calcItemPct = 100 }
+            elseif ($totalMb -gt 0 -and $downloadedMb -ge 0) { $calcItemPct = [int][Math]::Min(99, [Math]::Round(($downloadedMb / $totalMb) * 100)) }
+            else { $calcItemPct = 0 }
+        }
+        if (-not $stageText) {
+            switch ($stage) {
+                'prepare'   { $stageText = 'Подготовка' }
+                'download'  { $stageText = 'Скачивание' }
+                'extract'   { $stageText = 'Распаковка' }
+                'install'   { $stageText = 'Установка / кэш' }
+                'drivers'   { $stageText = 'Драйверпаки' }
+                'paused'    { $stageText = 'Пауза' }
+                'cancelled' { $stageText = 'Отменено' }
+                'error'     { $stageText = 'Ошибка' }
+                'completed' { $stageText = 'Готово' }
+                default     { $stageText = 'Обработка' }
+            }
+        }
         $obj = @{
-            percent     = $pct
-            current     = $currentName
-            doneCount   = $doneCount
-            totalCount  = $totalCount
-            state       = $stateLabel
-            target      = $targetRoot
-            updatedAt   = (Get-Date -Format 'HH:mm:ss')
+            percent      = [int][Math]::Max(0, [Math]::Min(100, $pct))
+            itemPercent  = [int][Math]::Max(0, [Math]::Min(100, $calcItemPct))
+            current      = [string]$currentName
+            stage        = [string]$stage
+            stageText    = [string]$stageText
+            downloadedMb = [Math]::Round([double]$downloadedMb, 1)
+            totalMb      = [Math]::Round([double]$totalMb, 1)
+            speedMbps    = [Math]::Round([double]$speedMbps, 1)
+            doneCount    = [int]$doneCount
+            totalCount   = [int]$totalCount
+            state        = [string]$stateLabel
+            lastError    = [string]$lastError
+            target       = [string]$targetRoot
+            updatedAt    = (Get-Date -Format 'HH:mm:ss')
         }
         $json = $obj | ConvertTo-Json -Depth 3
-        $json | Set-Content $HereStatus -Encoding UTF8
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $tmpStatus = $HereStatus + '.tmp'
+        [System.IO.File]::WriteAllText($tmpStatus, $json, $utf8NoBom)
+        Move-Item $tmpStatus $HereStatus -Force
         if ($targetRoot) {
             $bDir = Join-Path $targetRoot '_Builder'
             if (Test-Path $bDir) {
-                $json | Set-Content (Join-Path $bDir 'status.json') -Encoding UTF8
+                $targetSt = Join-Path $bDir 'status.json'
+                [System.IO.File]::WriteAllText($targetSt, $json, $utf8NoBom)
             }
         }
     } catch {}
@@ -251,7 +311,10 @@ function Write-GuiStatus($targetRoot, $pct, $currentName, $doneCount, $totalCoun
 
 # ---------- Конфиг ----------
 $cfgPath = Join-Path $Here 'tools.json'
-if (-not (Test-Path $cfgPath)) { throw "Файл tools.json не найден рядом со скриптом." }
+if (-not (Test-Path $cfgPath)) {
+    Write-GuiStatus '' 0 'Ошибка конфигурации' 0 0 'error' 'error' 'Ошибка' 0 0 0 0 'Файл tools.json не найден рядом со скриптом.'
+    throw "Файл tools.json не найден рядом со скриптом."
+}
 $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
 $RefreshDays = if ($cfg.refresh_days) { [int]$cfg.refresh_days } else { ${buildOptions.refreshDays} }
@@ -345,7 +408,32 @@ function Test-IsHtml($file) {
     return ($head.StartsWith('<!doctype html') -or $head.StartsWith('<html') -or $head.StartsWith('<head'))
 }
 
-function Invoke-ProcessWithPause($exePath, $argArray) {
+function Get-WatchBytes($watchPath) {
+    if ([string]::IsNullOrWhiteSpace($watchPath) -or -not (Test-Path $watchPath)) { return [int64]0 }
+    try {
+        if (Test-Path $watchPath -PathType Leaf) {
+            return [int64](Get-Item $watchPath -ErrorAction SilentlyContinue).Length
+        }
+        if (Test-Path $watchPath -PathType Container) {
+            $sum = [int64]0
+            foreach ($f in (Get-ChildItem $watchPath -Recurse -File -ErrorAction SilentlyContinue)) {
+                $sum += $f.Length
+            }
+            return $sum
+        }
+    } catch {}
+    return [int64]0
+}
+
+function Invoke-CurlText($url, $agent, $referer = '') {
+    $argsList = @('-sL', '-A', $agent, '--connect-timeout', '25')
+    if ($HasSchannelCurl) { $argsList += '--ssl-no-revoke' }
+    if ($referer) { $argsList += @('-e', $referer) }
+    $argsList += $url
+    return ((& curl.exe @argsList) -join "\`n")
+}
+
+function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCode = 'download', $stageDesc = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exePath
     $escapedArgs = @()
@@ -361,11 +449,51 @@ function Invoke-ProcessWithPause($exePath, $argArray) {
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $IsGuiChild
     $proc = [System.Diagnostics.Process]::Start($psi)
+
+    $lastSampleBytes = Get-WatchBytes $watchPath
+    $lastSampleTime  = [DateTime]::UtcNow
+    $lastLogTime     = [DateTime]::UtcNow
+    $lastUiTime      = [DateTime]::UtcNow.AddSeconds(-1)
+
     while (-not $proc.HasExited) {
+        if (Test-CancelRequested) {
+            try { & taskkill.exe /PID $proc.Id /T /F *> $null } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+            Start-Sleep -Milliseconds 300
+            throw '__CANCEL_REQUESTED__'
+        }
         if (Test-PauseRequested) {
-            try { $proc.Kill() } catch {}
+            try { & taskkill.exe /PID $proc.Id /T /F *> $null } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
             Start-Sleep -Milliseconds 300
             throw '__PAUSE_REQUESTED__'
+        }
+
+        $now = [DateTime]::UtcNow
+        if (($now - $lastUiTime).TotalMilliseconds -ge 550) {
+            $bytes = Get-WatchBytes $watchPath
+            $dtSec = [Math]::Max(0.2, ($now - $lastSampleTime).TotalSeconds)
+            $delta = [Math]::Max([int64]0, $bytes - $lastSampleBytes)
+            $speed = [Math]::Round(($delta / 1MB) / $dtSec, 1)
+            if ($dtSec -ge 1.2) {
+                $lastSampleBytes = $bytes
+                $lastSampleTime  = $now
+            }
+            $dlMb = [Math]::Round($bytes / 1MB, 1)
+            $totMb = [double]$script:CurrentToolExpectedMb
+            $itemPct = if ($totMb -gt 0 -and $bytes -gt 0) { [int][Math]::Min(99, [Math]::Round(($dlMb / $totMb) * 100)) } else { 0 }
+            $totCnt = [Math]::Max(1, $script:TotalToolsCount)
+            $basePct = ($script:CurrentDoneCount / $totCnt) * 100.0
+            $smoothPct = [int][Math]::Min(99, [Math]::Round($basePct + ($itemPct / 100.0) * (100.0 / $totCnt)))
+            $desc = if ($stageDesc) { $stageDesc } else { $script:CurrentToolName }
+            Write-GuiStatus $script:CurrentTargetRoot $smoothPct $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' $stageCode $desc $dlMb $totMb $speed $itemPct $script:LastErrorMsg
+            $lastUiTime = $now
+
+            if ($bytes -gt 0 -and ($now - $lastLogTime).TotalSeconds -ge 4.5) {
+                $totPart = if ($totMb -gt 0) { " / $totMb МБ" } else { '' }
+                Say ("  ... {0:N1} МБ{1} · {2:N1} МБ/с" -f $dlMb, $totPart, $speed) 'DarkGray'
+                $lastLogTime = $now
+            }
         }
         Start-Sleep -Milliseconds 250
     }
@@ -396,6 +524,8 @@ function Ensure-7Zip {
 function Expand-AnyArchive($archivePath, $destDir) {
     if (Test-Path $destDir) { Remove-Item $destDir -Recurse -Force }
     New-Item -ItemType Directory $destDir -Force | Out-Null
+    $arcName = [IO.Path]::GetFileName($archivePath)
+    Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'extract' "Распаковка $arcName" 0 $script:CurrentToolExpectedMb 0 65 $script:LastErrorMsg
     if ($archivePath -match '\\.zip$') {
         try {
             Expand-Archive -Path $archivePath -DestinationPath $destDir -Force
@@ -404,13 +534,14 @@ function Expand-AnyArchive($archivePath, $destDir) {
     }
     try {
         $sz = Ensure-7Zip
-        $code = Invoke-ProcessWithPause $sz @('x', "-o$destDir", '-y', $archivePath)
+        $code = Invoke-ProcessWithPause $sz @('x', "-o$destDir", '-y', $archivePath) $destDir 'extract' "Распаковка $arcName"
         if ($code -eq 0) { return }
         throw "7z код $code"
     } catch {
+        if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
         if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') { throw '__PAUSE_REQUESTED__' }
         if (Get-Command 'tar.exe' -ErrorAction SilentlyContinue) {
-            $tCode = Invoke-ProcessWithPause 'tar.exe' @('-xf', $archivePath, '-C', $destDir)
+            $tCode = Invoke-ProcessWithPause 'tar.exe' @('-xf', $archivePath, '-C', $destDir) $destDir 'extract' "Распаковка $arcName"
             if ($tCode -eq 0) { return }
         }
         throw "Не удалось распаковать архив $($archivePath): $($_.Exception.Message)"
@@ -441,21 +572,25 @@ function Ensure-Fido {
 
 function Get-WebFile($url, $outFile, $referer = '') {
     $tmp = "$outFile.part"
+    $fName = [IO.Path]::GetFileName($outFile)
     $lastErr = ''
     $sendReferer = (-not [string]::IsNullOrWhiteSpace($referer)) -and ($url -notmatch 'sourceforge\\.net')
     foreach ($agent in @('Wget/1.21.4', $UA)) {
         for ($attempt = 1; $attempt -le $RetryLimit; $attempt++) {
-            if (Test-PauseRequested) { throw '__PAUSE_REQUESTED__' }
+            if (Test-CancelRequested) { throw '__CANCEL_REQUESTED__' }
+            if (Test-PauseRequested)  { throw '__PAUSE_REQUESTED__' }
             try {
                 if ($HasCurl) {
                     $curlArgs = @('-L', '--fail', '--retry', '3', '--retry-delay', '3', '--connect-timeout', '30', '-A', $agent)
+                    if ($HasSchannelCurl) { $curlArgs += '--ssl-no-revoke' }
+                    if ($attempt -ge 2) { $curlArgs += '--http1.1' }
                     if ($IsGuiChild) { $curlArgs += '-sS' }
                     if ($sendReferer) { $curlArgs += @('-e', $referer) }
                     if ($ResumeCurl -and (Test-Path $tmp)) {
                         $curlArgs += @('-C', '-')
                     }
                     $curlArgs += @('-o', $tmp, $url)
-                    $code = Invoke-ProcessWithPause 'curl.exe' $curlArgs
+                    $code = Invoke-ProcessWithPause 'curl.exe' $curlArgs $tmp 'download' "Скачивание $fName"
                     if ($code -ne 0) {
                         if (($code -eq 33 -or $code -eq 22) -and (Test-Path $tmp)) {
                             Remove-Item $tmp -Force
@@ -466,6 +601,7 @@ function Get-WebFile($url, $outFile, $referer = '') {
                     if (Test-Path $tmp) { Remove-Item $tmp -Force }
                     $hdrs = @{}
                     if ($sendReferer) { $hdrs['Referer'] = $referer }
+                    Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'download' "Скачивание $fName" 0 $script:CurrentToolExpectedMb 0 15 $script:LastErrorMsg
                     Invoke-WebRequest -Uri $url -OutFile $tmp -UserAgent $agent -Headers $hdrs -UseBasicParsing
                 }
                 if ((Get-Item $tmp).Length -lt 10KB) { throw 'файл слишком маленький (< 10 КБ)' }
@@ -473,12 +609,13 @@ function Get-WebFile($url, $outFile, $referer = '') {
                 Move-Item $tmp $outFile -Force
                 return
             } catch {
-                if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') { throw '__PAUSE_REQUESTED__' }
+                if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+                if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
                 $lastErr = $_.Exception.Message
                 if ($attempt -lt $RetryLimit) { Start-Sleep -Seconds 2 }
             }
         }
-        if (-not $script:PauseRequested -and (Test-Path $tmp)) { Remove-Item $tmp -Force }
+        if (-not $script:PauseRequested -and -not $script:CancelRequested -and (Test-Path $tmp)) { Remove-Item $tmp -Force }
     }
     throw $lastErr
 }
@@ -495,7 +632,10 @@ function Get-ScrapedLink($page, $pattern, $base) {
     $found = @()
     foreach ($agent in @($UA, 'Wget/1.21.4')) {
         if ($HasCurl) {
-            $html = (& curl.exe -sL -A $agent -c $cookieFile -b $cookieFile $page) -join "\`n"
+            $cArgs = @('-sL', '-A', $agent, '--connect-timeout', '25', '-c', $cookieFile, '-b', $cookieFile)
+            if ($HasSchannelCurl) { $cArgs += '--ssl-no-revoke' }
+            $cArgs += $page
+            $html = (& curl.exe @cArgs) -join "\`n"
         } else {
             $html = (Invoke-WebRequest -Uri $page -UserAgent $agent -UseBasicParsing).Content
         }
@@ -511,7 +651,10 @@ function Get-ScrapedLink($page, $pattern, $base) {
     }
     if ($link -match '(https?://download\\.aida64\\.com/aida64extreme\\d+)\\.exe$' -and $HasCurl) {
         $zipCandidate = $Matches[1] + '.zip'
-        & curl.exe -sIfL -A 'Wget/1.21.4' $zipCandidate *> $null
+        $hArgs = @('-sIfL', '-A', 'Wget/1.21.4')
+        if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
+        $hArgs += $zipCandidate
+        & curl.exe @hArgs *> $null
         if ($LASTEXITCODE -eq 0) { $link = $zipCandidate }
     }
     $cleanLink = ($link -replace '/download(\\?.*)?$', '')
@@ -535,11 +678,11 @@ function Get-FidoWindowsUrl($winVer, $lang) {
 }
 
 function Resolve-MajorGeeksUrl($mgDetailsPage) {
-    $pageHtml = if ($HasCurl) { (& curl.exe -sL -A $UA $mgDetailsPage) -join "\`n" } else { (Invoke-WebRequest -Uri $mgDetailsPage -UserAgent $UA -UseBasicParsing).Content }
+    $pageHtml = if ($HasCurl) { Invoke-CurlText $mgDetailsPage $UA } else { (Invoke-WebRequest -Uri $mgDetailsPage -UserAgent $UA -UseBasicParsing).Content }
     $mir = [regex]::Match($pageHtml, 'mg/getmirror/[^"''\\s<>]+')
     if (-not $mir.Success) { throw "не найдена ссылка зеркала MajorGeeks на $mgDetailsPage" }
     $mirrorPageUrl = 'https://www.majorgeeks.com/' + $mir.Value.TrimStart('/')
-    $mirHtml = if ($HasCurl) { (& curl.exe -sL -A $UA -e $mgDetailsPage $mirrorPageUrl) -join "\`n" } else { (Invoke-WebRequest -Uri $mirrorPageUrl -UserAgent $UA -Headers @{ Referer = $mgDetailsPage } -UseBasicParsing).Content }
+    $mirHtml = if ($HasCurl) { Invoke-CurlText $mirrorPageUrl $UA $mgDetailsPage } else { (Invoke-WebRequest -Uri $mirrorPageUrl -UserAgent $UA -Headers @{ Referer = $mgDetailsPage } -UseBasicParsing).Content }
     $dlMatch = [regex]::Match($mirHtml, 'https?://files\\d+\\.majorgeeks\\.com/[^"''<>\\r\\n]+?\\.(?:exe|zip|rar|7z|iso)')
     if (-not $dlMatch.Success) { throw "не найдена прямая файловая ссылка на $mirrorPageUrl" }
     $rawUrl = $dlMatch.Value.Trim()
@@ -639,7 +782,7 @@ function Invoke-WingetTool($wingetId, $destDir, $refererPage = '', $wantExtract 
 function Invoke-Aria2Download($queryOrPage, $destDir, $toolName, $pickPattern = '*.iso') {
     $magnet = ''
     try {
-        $html = if ($HasCurl) { (& curl.exe -sL -A $UA $queryOrPage) -join "\`n" } else { (Invoke-WebRequest -Uri $queryOrPage -UserAgent $UA -UseBasicParsing).Content }
+        $html = if ($HasCurl) { Invoke-CurlText $queryOrPage $UA } else { (Invoke-WebRequest -Uri $queryOrPage -UserAgent $UA -UseBasicParsing).Content }
         $magnet = ([regex]::Match($html, 'magnet:\\?xt=urn:btih:[a-zA-Z0-9]+[^"''\\s<]*')).Value
         if (-not $magnet) {
             $magnet = ([regex]::Match($html, 'https?://[^"''\\s>]+\\.torrent')).Value
@@ -651,7 +794,7 @@ function Invoke-Aria2Download($queryOrPage, $destDir, $toolName, $pickPattern = 
     if ($magnet) {
         $aria2 = Ensure-Aria2
         $aArgs = @("--dir=$destDir", '--seed-time=0', '--max-connection-per-server=4', '--split=4', '--continue=true', '--console-log-level=warn', $magnet)
-        $code = Invoke-ProcessWithPause $aria2 $aArgs
+        $code = Invoke-ProcessWithPause $aria2 $aArgs $destDir 'download' "Торрент aria2c: $toolName"
         if ($code -ne 0) { throw "aria2c завершился с кодом $code ($toolName)" }
     } elseif ($queryOrPage -match 'sergeistrelec' -or $toolName -match 'Strelec') {
         Say '  Magnet не найден — получаю прямую HTTPS-ссылку MajorGeeks для Sergei Strelec...' 'Yellow'
@@ -756,7 +899,7 @@ function Invoke-OfficeOfflineDownload($productId, $channel, $destDir, $toolName)
     Write-Utf8NoBom $cmdPath $cmdBody
 
     Say "  Скачиваю полный офлайн-пакет $toolName ($productId / $channel) через ODT..." 'Yellow'
-    $code = Invoke-ProcessWithPause $localSetup @('/download', $xmlPath)
+    $code = Invoke-ProcessWithPause $localSetup @('/download', $xmlPath) $destDir 'install' "Офлайн-кэш $toolName (ODT)"
     if ($code -ne 0) { throw "Office ODT setup.exe /download завершился с кодом $code" }
 }
 
@@ -878,11 +1021,11 @@ try {
         }
         '2' {
             if ($TargetDrive) {
-                $l = $TargetDrive.Trim().TrimEnd(':').ToUpper()
+                $l = $TargetDrive.Trim().TrimEnd('.', '\\', ':').ToUpper()
             } else {
                 $vols = @(Get-Volume | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter -and $_.Size -gt 1GB })
                 foreach ($v in $vols) { Say ("  {0}:  {1}  {2:N1} ГБ, свободно {3:N1} ГБ" -f $v.DriveLetter, $v.FileSystemLabel, ($v.Size / 1GB), ($v.SizeRemaining / 1GB)) 'White' }
-                $l = (Read-Host "\`nБуква флешки с Ventoy (например D)").Trim().TrimEnd(':').ToUpper()
+                $l = (Read-Host "\`nБуква флешки с Ventoy (например D)").Trim().TrimEnd('.', '\\', ':').ToUpper()
             }
             if (-not (Test-Path "\${l}:\\")) { throw "Диск \${l}: не найден" }
             $Target = "\${l}:"
@@ -904,22 +1047,29 @@ try {
                 if ([string]::IsNullOrWhiteSpace($p)) { $p = $def }
             }
             $p = [Environment]::ExpandEnvironmentVariables($p.Trim())
+            $p = $p.TrimEnd('.', '\\')
+            if ($p -match '^[A-Za-z]:$') { $p += '\\' }
             New-Item -ItemType Directory $p -Force | Out-Null
-            $Target = $p.TrimEnd('\\')
+            $Target = $p
         }
     }
 } catch {
-    Send-CompletionNotifications 'Ошибка сборки флешки' $_.Exception.Message $true
-    Say "\`nОШИБКА: $($_.Exception.Message)" 'Red'
+    $prepErr = $_.Exception.Message
+    Write-GuiStatus '' 0 'Ошибка подготовки' 0 0 'error' 'error' 'Ошибка подготовки' 0 0 0 0 $prepErr
+    Send-CompletionNotifications 'Ошибка сборки флешки' $prepErr $true
+    Say "\`nОШИБКА: $prepErr" 'Red'
     if (-not $NoPrompt) { Read-Host "\`nEnter — выход" }
     exit 1
 }
 
-# ---------- Загрузка программ с поддержкой паузы ----------
+# ---------- Загрузка программ с поддержкой паузы и отмены ----------
 $stateDir  = Join-Path $Target '_Builder'
 New-Item -ItemType Directory $stateDir -Force | Out-Null
-$script:TargetPauseFlag = Join-Path $stateDir 'pause.flag'
-if (Test-Path $script:TargetPauseFlag) { Remove-Item $script:TargetPauseFlag -Force -ErrorAction SilentlyContinue }
+$script:CurrentTargetRoot = $Target
+$script:TargetPauseFlag   = Join-Path $stateDir 'pause.flag'
+$script:TargetCancelFlag  = Join-Path $stateDir 'cancel.flag'
+if (Test-Path $script:TargetPauseFlag)  { Remove-Item $script:TargetPauseFlag  -Force -ErrorAction SilentlyContinue }
+if (Test-Path $script:TargetCancelFlag) { Remove-Item $script:TargetCancelFlag -Force -ErrorAction SilentlyContinue }
 
 $stateFile = Join-Path $stateDir 'versions.json'
 $state     = @{}
@@ -930,23 +1080,27 @@ $work  = Join-Path $env:TEMP 'ServiceUSB-work'
 New-Item -ItemType Directory $work -Force | Out-Null
 
 $tools   = @($cfg.tools | Where-Object { $_.enabled })
+$script:TotalToolsCount = $tools.Count
 $ok = @(); $skipped = @(); $failed = @(); $manual = @()
 
 Title "Сборка в $Target (позиций: $($tools.Count), докачка: $ResumeCurl)"
-Say "  Подсказка: нажмите [P] в этом окне или «Пауза» в GUI, чтобы безопасно" 'DarkGray'
-Say "  остановить загрузку, сохранить .part/.aria2 и продолжить завтра." 'DarkGray'
+Say "  Подсказка: нажмите [P] для паузы, [Esc] для отмены — или кнопки в окне Studio." 'DarkGray'
 
 $i = 0
 $lastToolName = ''
 foreach ($t in $tools) {
-    if (Test-PauseRequested) { break }
+    if (Test-CancelRequested) { break }
+    if (Test-PauseRequested)  { break }
 
     $i++
     $lastToolName = $t.name
+    $script:CurrentToolName = $t.name
+    $script:CurrentToolExpectedMb = if ($t.size_mb) { [double]$t.size_mb } else { 0 }
+    $script:CurrentDoneCount = ($ok.Count + $skipped.Count)
     $pct = [int]((($i - 1) / [Math]::Max(1, $tools.Count)) * 100)
-    Write-Progress -Activity 'Сборка ServiceUSB' -Status "[$i/$($tools.Count)] $($t.name) (нажми P для паузы)" -PercentComplete $pct
-    Write-GuiStatus $Target $pct $t.name ($ok.Count + $skipped.Count) $tools.Count 'running'
-    Save-SessionCheckpoint $Target $Mode 'running' ($ok.Count + $skipped.Count) $tools.Count $t.name
+    Write-Progress -Activity 'Сборка ServiceUSB' -Status "[$i/$($tools.Count)] $($t.name) (P = пауза, Esc = отмена)" -PercentComplete $pct
+    Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' "Поиск источника ($($t.type))" 0 $script:CurrentToolExpectedMb 0 5 $script:LastErrorMsg
+    Save-SessionCheckpoint $Target $Mode 'running' $script:CurrentDoneCount $tools.Count $t.name
 
     $dest = Join-Path $Target $t.folder
     Say ("\`n[{0}/{1}] {2} ({3})" -f $i, $tools.Count, $t.name, $t.type) 'Cyan'
@@ -956,6 +1110,7 @@ foreach ($t in $tools) {
     try {
         if ($t.type -eq 'winget') {
             $refPg = if ($t.page) { [string]$t.page } else { '' }
+            Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'download' "Winget: $($t.winget_id)" 0 $script:CurrentToolExpectedMb 0 15 $script:LastErrorMsg
             $wgFile = Invoke-WingetTool $t.winget_id $dest $refPg ([bool]$t.extract)
             if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
             $state[$t.name] = "winget:$wgFile"
@@ -1005,6 +1160,7 @@ foreach ($t in $tools) {
             'direct' { $info = @{ Url = $t.url; File = $t.file; Version = 'direct' } }
             'ninite' { $info = @{ Url = "https://ninite.com/$($cfg.ninite_apps)/ninite.exe"; File = "Ninite ($($cfg.ninite_apps)).exe"; Version = $cfg.ninite_apps } }
             'fido'   {
+                Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' 'Запрос прямой ссылки Microsoft (Fido)' 0 $script:CurrentToolExpectedMb 0 8 $script:LastErrorMsg
                 $fw = if ($t.fido_win) { $t.fido_win } else { '11' }
                 $fl = if ($t.fido_lang) { $t.fido_lang } else { 'Russian' }
                 $info = Get-FidoWindowsUrl $fw $fl
@@ -1039,6 +1195,7 @@ foreach ($t in $tools) {
         if ($isArchive) {
             $ex = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($info.File))
             Expand-AnyArchive $dl $ex
+            Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'install' "Копирование файлов $($t.name)" $script:CurrentToolExpectedMb $script:CurrentToolExpectedMb 0 92 $script:LastErrorMsg
             if ($t.pick) {
                 Get-ChildItem $ex -Recurse -File -Filter $t.pick | ForEach-Object { Copy-Item $_.FullName $dest -Force }
             } else {
@@ -1054,9 +1211,15 @@ foreach ($t in $tools) {
         if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
         $state[$t.name] = $info.Version
         $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
+        Write-GuiStatus $Target ([int](($i / [Math]::Max(1, $tools.Count)) * 100)) $t.name ($ok.Count + $skipped.Count + 1) $tools.Count 'running' 'install' "Установлено на диск" $script:CurrentToolExpectedMb $script:CurrentToolExpectedMb 0 100 $script:LastErrorMsg
         Say '  готово' 'Green'
         $ok += $t.name
     } catch {
+        if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') {
+            $script:CancelRequested = $true
+            Say "  [ОТМЕНА] Установка и скачивание остановлены пользователем." 'Yellow'
+            break
+        }
         if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') {
             $script:PauseRequested = $true
             Say "  [ПАУЗА] Недокачанный файл сохранён (.part/.aria2) для продолжения позже." 'Yellow'
@@ -1072,13 +1235,35 @@ foreach ($t in $tools) {
                 Say "  готово через резервный winget ($fbFile)" 'Green'
                 $ok += $t.name
                 continue
-            } catch {}
+            } catch {
+                if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { $script:CancelRequested = $true; break }
+                if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { $script:PauseRequested  = $true; break }
+            }
         }
-        Say "  не скачалось: $($_.Exception.Message)" 'Red'
+        $errDetail = "$($t.name): $($_.Exception.Message)"
+        $script:LastErrorMsg = $errDetail
+        Say "  ОШИБКА — не скачалось ($errDetail)" 'Red'
+        Write-GuiStatus $Target $pct $t.name ($ok.Count + $skipped.Count) $tools.Count 'running' 'error' "Ошибка: $($t.name)" 0 $script:CurrentToolExpectedMb 0 0 $errDetail
         $failed += $t
     }
 }
 Write-Progress -Activity 'Сборка ServiceUSB' -Completed
+
+# Обработка отмены пользователем
+if ($script:CancelRequested) {
+    if (Test-Path $HereCancelFlag) { Remove-Item $HereCancelFlag -Force -ErrorAction SilentlyContinue }
+    if ($script:TargetCancelFlag -and (Test-Path $script:TargetCancelFlag)) { Remove-Item $script:TargetCancelFlag -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $HereSession) { Remove-Item $HereSession -Force -ErrorAction SilentlyContinue }
+    $sessTargetFile = Join-Path $stateDir 'session.json'
+    if (Test-Path $sessTargetFile) { Remove-Item $sessTargetFile -Force -ErrorAction SilentlyContinue }
+    $doneNow = $ok.Count + $skipped.Count
+    $pctNow = [int](($doneNow / [Math]::Max(1, $tools.Count)) * 100)
+    Write-GuiStatus $Target $pctNow $lastToolName $doneNow $tools.Count 'cancelled' 'cancelled' 'Сборка отменена пользователем' 0 0 0 0 ''
+    Title 'СБОРКА ОТМЕНЕНА ПОЛЬЗОВАТЕЛЕМ'
+    Say "  Успело скачаться: $doneNow из $($tools.Count)." 'Yellow'
+    if (-not $NoPrompt) { Read-Host "\`nEnter — выход" }
+    exit 0
+}
 
 # Обработка режима паузы
 if ($script:PauseRequested) {
@@ -1087,7 +1272,7 @@ if ($script:PauseRequested) {
     $doneNow = $ok.Count + $skipped.Count
     $pctNow = [int](($doneNow / [Math]::Max(1, $tools.Count)) * 100)
     Save-SessionCheckpoint $Target $Mode 'paused' $doneNow $tools.Count $lastToolName
-    Write-GuiStatus $Target $pctNow $lastToolName $doneNow $tools.Count 'paused'
+    Write-GuiStatus $Target $pctNow $lastToolName $doneNow $tools.Count 'paused' 'paused' 'На паузе — можно продолжить позже' 0 0 0 0 ''
     Title 'СБОРКА ПОСТАВЛЕНА НА ПАУЗУ'
     Say "  Прогресс сохранён в: $Target\\_Builder\\session.json" 'Yellow'
     Say "  Готово файлов: $doneNow из $($tools.Count). Все .part и .aria2 файлы сохранены." 'White'
@@ -1195,9 +1380,14 @@ function Invoke-DriverPackAutomation($targetRoot) {
             Say '  Полный пак драйверов загружен.' 'Green'
         }
     } catch {
+        if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') {
+            Write-GuiStatus $targetRoot 95 'Отмена на драйверпаках' $tools.Count $tools.Count 'cancelled' 'cancelled' 'Отменено пользователем' 0 0 0 0 ''
+            if (-not $NoPrompt) { Read-Host "\`nEnter — выход" }
+            exit 0
+        }
         if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') {
             Save-SessionCheckpoint $targetRoot $Mode 'paused' $tools.Count $tools.Count 'Драйверпаки'
-            Write-GuiStatus $targetRoot 92 'Драйверпаки (пауза)' $tools.Count $tools.Count 'paused'
+            Write-GuiStatus $targetRoot 92 'Драйверпаки (пауза)' $tools.Count $tools.Count 'paused' 'paused' 'Пауза на драйверпаках' 0 0 0 0 ''
             Send-CompletionNotifications 'Сборка на паузе' "Драйверпаки поставлены на паузу в $targetRoot. Продолжите при следующем запуске."
             if (-not $NoPrompt) { Read-Host "\`nEnter — выход" }
             exit 0
@@ -1210,7 +1400,7 @@ Invoke-DriverPackAutomation $Target
 
 # ---------- Финал + Уведомления ----------
 if ((Resolve-Path $Here).Path.TrimEnd('\\') -ne (Resolve-Path $stateDir).Path.TrimEnd('\\')) {
-    Copy-Item (Join-Path $Here '*') $stateDir -Recurse -Force -Exclude 'versions.json','session.json','last-session.json','live-status.json','status.json','pause.flag'
+    Copy-Item (Join-Path $Here '*') $stateDir -Recurse -Force -Exclude 'versions.json','session.json','last-session.json','live-status.json','status.json','pause.flag','cancel.flag','build.log','gui.log','update.log'
 }
 
 $handbookSrc = Join-Path $Here 'Справочник сервисника.html'
@@ -1238,14 +1428,17 @@ if ($todo.Count -gt 0) {
     $lines | Set-Content $todoFile -Encoding UTF8
 } elseif (Test-Path $todoFile) { Remove-Item $todoFile -Force }
 
-Save-SessionCheckpoint $Target $Mode 'completed' ($ok.Count + $skipped.Count) $tools.Count 'Готово'
-Write-GuiStatus $Target 100 'Сборка завершена' ($ok.Count + $skipped.Count) $tools.Count 'completed'
+$finalState = if (($ok.Count -eq 0 -and $skipped.Count -eq 0) -and $failed.Count -gt 0) { 'error' } else { 'completed' }
+$finalStage = if ($finalState -eq 'error') { 'error' } else { 'completed' }
+$finalStageText = if ($finalState -eq 'error') { 'Ни один файл не скачался' } else { 'Сборка полностью завершена' }
+Save-SessionCheckpoint $Target $Mode $finalState ($ok.Count + $skipped.Count) $tools.Count 'Готово'
+Write-GuiStatus $Target 100 'Сборка завершена' ($ok.Count + $skipped.Count) $tools.Count $finalState $finalStage $finalStageText 0 0 0 100 $script:LastErrorMsg
 
 $elapsed = $Stopwatch.Elapsed.ToString('mm\\:ss')
 $summaryMsg = "Готово в $Target за $elapsed. Скачано: $($ok.Count), актуально: $($skipped.Count), ошибок: $($failed.Count), вручную: $($manual.Count)."
 
 Title 'ГОТОВО'
-Say "  $summaryMsg" 'Green'
+Say "  $summaryMsg" $(if ($finalState -eq 'error') { 'Red' } else { 'Green' })
 Send-CompletionNotifications 'Флешка сервисника готова' $summaryMsg ($failed.Count -gt 0)
 
 if ($todo.Count -and -not $NoPrompt) {
@@ -1254,6 +1447,7 @@ if ($todo.Count -and -not $NoPrompt) {
     }
 }
 if (-not $NoPrompt) { Read-Host "\`nEnter — выход" }
+if ($finalState -eq 'error') { exit 1 }
 `);
 }
 
@@ -1320,7 +1514,9 @@ try {
     $SessionPath        = Join-Path $Here 'last-session.json'
     $StatusPath         = Join-Path $Here 'live-status.json'
     $BuildLogPath       = Join-Path $Here 'build.log'
+    $GuiLogPath         = Join-Path $Here 'gui.log'
     $PauseFlagPath      = Join-Path $Here 'pause.flag'
+    $CancelFlagPath     = Join-Path $Here 'cancel.flag'
     $VersionMarkerPath  = Join-Path $Here '.version'
     $EmbeddedMarkerPath = Join-Path $Here '.embedded_build'
     $HandbookPath       = Join-Path $Here 'Справочник сервисника.html'
@@ -1549,6 +1745,85 @@ try {
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseEnter">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.025" Duration="0:0:0.12"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.025" Duration="0:0:0.12"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseLeave">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.14"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonDown">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonUp">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.025" Duration="0:0:0.09"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.025" Duration="0:0:0.09"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DangerBtn" TargetType="Button" BasedOn="{StaticResource TactileBtn}">
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="BorderBrush" Value="#FCA5A5"/>
+            <Setter Property="Background">
+                <Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#EF4444" Offset="0"/>
+                        <GradientStop Color="#B91C1C" Offset="1"/>
+                    </LinearGradientBrush>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="18"
+                                RenderTransformOrigin="0.5,0.5"
+                                Padding="{TemplateBinding Padding}">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="BdScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
+                            <Border.Effect>
+                                <DropShadowEffect Color="#EF4444" BlurRadius="14" ShadowDepth="0" Opacity="0.32"/>
+                            </Border.Effect>
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FECACA"/>
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.95"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.84"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.38"/>
                             </Trigger>
                             <EventTrigger RoutedEvent="UIElement.MouseEnter">
                                 <BeginStoryboard>
@@ -2139,8 +2414,8 @@ try {
                             </Grid>
                         </Border>
 
-                        <!-- CARD 6: LIVE BUILD PROGRESS + STREAM LOG -->
-                        <Border Grid.Column="2" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16">
+                        <!-- CARD 6: LIVE BUILD PROGRESS + STAGE PIPELINE + STREAM LOG -->
+                        <Border Grid.Column="2" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="14">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -2148,16 +2423,71 @@ try {
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
                                 <DockPanel Grid.Row="0" LastChildFill="False">
-                                    <TextBlock DockPanel.Dock="Left" Text="Поток сборки и докачка" FontSize="14.5" FontWeight="Bold" Foreground="#F8FAFC"/>
-                                    <TextBlock x:Name="LblProgressPct" DockPanel.Dock="Right" Text="0%" FontSize="14" FontWeight="Bold" Foreground="#38BDF8"/>
+                                    <TextBlock DockPanel.Dock="Left" Text="Поток сборки и докачка" FontSize="14.5" FontWeight="Bold" Foreground="#F8FAFC" VerticalAlignment="Center"/>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="BtnOpenLog" Style="{StaticResource TactileBtn}" Content="Открыть лог" Padding="10,4" FontSize="11" Margin="0,0,8,0"/>
+                                        <TextBlock x:Name="LblProgressPct" Text="0%" FontSize="14" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                 </DockPanel>
-                                <StackPanel Grid.Row="1" Margin="0,8,0,0">
-                                    <ProgressBar x:Name="PrgBuild" Height="9" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,8"/>
-                                    <Border Background="#900B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="10" Padding="9,7">
-                                        <TextBlock x:Name="LblProgressTask" Text="Готов к запуску. При паузе все .part/.aria2 файлы сохраняются." FontSize="11.5" Foreground="#CBD5E1" TextWrapping="Wrap"/>
+                                <StackPanel Grid.Row="1" Margin="0,7,0,0">
+                                    <ProgressBar x:Name="PrgBuild" Height="7" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,7"/>
+
+                                    <!-- Animated Download Stage Strip -->
+                                    <Grid Margin="0,0,0,7">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border x:Name="StgPrepare" Grid.Column="0" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3" Margin="0,0,4,0">
+                                            <TextBlock x:Name="TxtStgPrepare" Text="1. Поиск" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                        </Border>
+                                        <Border x:Name="StgDownload" Grid.Column="1" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3" Margin="0,0,4,0">
+                                            <TextBlock x:Name="TxtStgDownload" Text="2. Скачка" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                        </Border>
+                                        <Border x:Name="StgExtract" Grid.Column="2" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3" Margin="0,0,4,0">
+                                            <TextBlock x:Name="TxtStgExtract" Text="3. Установка" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                        </Border>
+                                        <Border x:Name="StgDone" Grid.Column="3" Background="#700B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="7" Padding="4,3">
+                                            <TextBlock x:Name="TxtStgDone" Text="4. Готово" FontSize="10" FontWeight="SemiBold" Foreground="#94A3B8" HorizontalAlignment="Center"/>
+                                        </Border>
+                                    </Grid>
+
+                                    <!-- Current App / ISO Live Box -->
+                                    <Border x:Name="BrdCurrentOp" Background="#9E0B162C" BorderBrush="#2D4A78" BorderThickness="1" CornerRadius="10" Padding="9,7" Margin="0,0,0,6">
+                                        <StackPanel>
+                                            <DockPanel LastChildFill="True">
+                                                <Ellipse x:Name="ElpStagePulse" DockPanel.Dock="Left" Width="8" Height="8" Fill="#38BDF8" Margin="0,0,7,0" VerticalAlignment="Center" Opacity="0.45"/>
+                                                <TextBlock x:Name="LblItemPct" DockPanel.Dock="Right" Text="0%" FontSize="11" FontWeight="Bold" Foreground="#7DD3FC" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="LblCurrentApp" Text="Текущий модуль: ожидание" FontSize="11.5" FontWeight="SemiBold" Foreground="#F8FAFC" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                            <Grid Margin="0,5,0,5" Height="6" ClipToBounds="True">
+                                                <ProgressBar x:Name="PrgItem" Height="6" Minimum="0" Maximum="100" Value="0" Background="#B8060D1D" Foreground="#22D3EE" BorderThickness="0"/>
+                                                <Border x:Name="RectSweep" Width="76" Height="6" HorizontalAlignment="Left" Visibility="Collapsed" IsHitTestVisible="False">
+                                                    <Border.RenderTransform>
+                                                        <TranslateTransform x:Name="SweepShift" X="-80"/>
+                                                    </Border.RenderTransform>
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                            <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                            <GradientStop Color="#88E0F2FE" Offset="0.5"/>
+                                                            <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                </Border>
+                                            </Grid>
+                                            <TextBlock x:Name="LblCurrentStats" Text="Нажмите «Запустить сборку»" FontSize="10.5" Foreground="#7DD3FC" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="LblProgressTask" Text="При паузе все .part/.aria2 файлы сохраняются." FontSize="10.5" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Error Alert Banner -->
+                                    <Border x:Name="BrdBuildError" Visibility="Collapsed" Background="#90450A0A" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="8,5" Margin="0,0,0,5">
+                                        <TextBlock x:Name="LblBuildError" Text="" FontSize="10.5" Foreground="#FECACA" TextWrapping="Wrap" MaxHeight="34"/>
                                     </Border>
                                 </StackPanel>
-                                <TextBox x:Name="TxtBuildLog" Grid.Row="2" Margin="0,8,0,0" MinHeight="120" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
+                                <TextBox x:Name="TxtBuildLog" Grid.Row="2" Margin="0,2,0,0" MinHeight="75" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="10.5" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
                             </Grid>
                         </Border>
                     </Grid>
@@ -2260,11 +2590,12 @@ try {
                         <DropShadowEffect Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.55"/>
                     </Border.Effect>
                     <StackPanel Orientation="Horizontal">
-                        <Button x:Name="BtnRun" Style="{StaticResource PrimaryBtn}" Content="Запустить сборку" Padding="20,9" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnPause" Style="{StaticResource AmberBtn}" Content="Пауза" Padding="18,9" Margin="0,0,8,0" IsEnabled="False"/>
-                        <Button x:Name="BtnOpenHandbook" Style="{StaticResource TactileBtn}" Content="Справочник" Padding="15,9" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnOpenFolder" Style="{StaticResource TactileBtn}" Content="Открыть папку" Padding="15,9" Margin="0,0,8,0"/>
-                        <Button x:Name="BtnSave" Style="{StaticResource TactileBtn}" Content="Сохранить" Padding="15,9"/>
+                        <Button x:Name="BtnRun" Style="{StaticResource PrimaryBtn}" Content="Запустить сборку" Padding="18,9" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnPause" Style="{StaticResource AmberBtn}" Content="Пауза" Padding="15,9" Margin="0,0,8,0" IsEnabled="False"/>
+                        <Button x:Name="BtnCancel" Style="{StaticResource DangerBtn}" Content="Отмена" Padding="15,9" Margin="0,0,8,0" IsEnabled="False"/>
+                        <Button x:Name="BtnOpenHandbook" Style="{StaticResource TactileBtn}" Content="Справочник" Padding="14,9" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnOpenFolder" Style="{StaticResource TactileBtn}" Content="Открыть папку" Padding="14,9" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnSave" Style="{StaticResource TactileBtn}" Content="Сохранить" Padding="14,9"/>
                     </StackPanel>
                 </Border>
             </Grid>
@@ -2276,16 +2607,16 @@ try {
     $Reader = New-Object System.Xml.XmlNodeReader $XAML
     $Window = [Windows.Markup.XamlReader]::Load($Reader)
 
-    # Встроенная иконка приложения (убирает иконку PowerShell в шапке окна и панели задач)
-    $IconPngBase64 = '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'
+    # Встроенная современная Fluent-иконка приложения (шапка окна, диалоги и панель задач)
+    $IconPngBase64 = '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'
     try {
         $iconBytes = [Convert]::FromBase64String($IconPngBase64)
-        $iconStream = New-Object System.IO.MemoryStream(,$iconBytes)
-        $iconFrame = [System.Windows.Media.Imaging.BitmapFrame]::Create($iconStream, [System.Windows.Media.Imaging.BitmapCreateOptions]::None, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
-        $iconStream.Dispose()
+        $iconMs = New-Object System.IO.MemoryStream(,$iconBytes)
+        $iconDec = [System.Windows.Media.Imaging.BitmapDecoder]::Create($iconMs, [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+        $iconFrame = $iconDec.Frames[0]
         $Window.Icon = $iconFrame
-        $imgSideLogo = $Window.FindName('ImgSideLogo')
-        if ($imgSideLogo) { $imgSideLogo.Source = $iconFrame }
+        $imgSide = $Window.FindName('ImgSideLogo')
+        if ($imgSide -ne $null) { $imgSide.Source = $iconFrame }
     } catch {}
 
     # Тёмная строка заголовка Windows 10/11 + скрытие консольного окна
@@ -2354,7 +2685,9 @@ try {
     $BtnOpenHandbookFull = $Window.FindName('BtnOpenHandbookFull')
     $BtnSave           = $Window.FindName('BtnSave')
     $BtnPause          = $Window.FindName('BtnPause')
+    $BtnCancel         = $Window.FindName('BtnCancel')
     $BtnRun            = $Window.FindName('BtnRun')
+    $BtnOpenLog        = $Window.FindName('BtnOpenLog')
     $BtnTestNotify     = $Window.FindName('BtnTestNotify')
     $BtnCheckUpdate    = $Window.FindName('BtnCheckUpdate')
     $BrdUpdate         = $Window.FindName('BrdUpdate')
@@ -2363,6 +2696,23 @@ try {
     $BtnApplyUpdate    = $Window.FindName('BtnApplyUpdate')
     $BtnDismissUpdate  = $Window.FindName('BtnDismissUpdate')
     $PrgBuild          = $Window.FindName('PrgBuild')
+    $PrgItem           = $Window.FindName('PrgItem')
+    $RectSweep         = $Window.FindName('RectSweep')
+    $SweepShift        = $Window.FindName('SweepShift')
+    $ElpStagePulse     = $Window.FindName('ElpStagePulse')
+    $StgPrepare        = $Window.FindName('StgPrepare')
+    $StgDownload       = $Window.FindName('StgDownload')
+    $StgExtract        = $Window.FindName('StgExtract')
+    $StgDone           = $Window.FindName('StgDone')
+    $TxtStgPrepare     = $Window.FindName('TxtStgPrepare')
+    $TxtStgDownload    = $Window.FindName('TxtStgDownload')
+    $TxtStgExtract     = $Window.FindName('TxtStgExtract')
+    $TxtStgDone        = $Window.FindName('TxtStgDone')
+    $LblCurrentApp     = $Window.FindName('LblCurrentApp')
+    $LblCurrentStats   = $Window.FindName('LblCurrentStats')
+    $LblItemPct        = $Window.FindName('LblItemPct')
+    $BrdBuildError     = $Window.FindName('BrdBuildError')
+    $LblBuildError     = $Window.FindName('LblBuildError')
     $LblProgressTask   = $Window.FindName('LblProgressTask')
     $LblProgressPct    = $Window.FindName('LblProgressPct')
     $TxtBuildLog       = $Window.FindName('TxtBuildLog')
@@ -2373,6 +2723,8 @@ try {
     $script:OutTask = $null
     $script:ErrTask = $null
     $script:SavedSession = $null
+    $script:AnimActive = $false
+    $script:CancelRequestedAt = $null
     $script:LocalAppVersion = '${appVersion}'
     if ($cfg.updates -and $cfg.updates.app_version) {
         $script:LocalAppVersion = [string]$cfg.updates.app_version
@@ -2418,6 +2770,83 @@ try {
                 $yAnim.EasingFunction = $ease
                 $el.RenderTransform.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $yAnim)
             }
+        } catch {}
+    }
+
+    function Set-DownloadAnim($enabled) {
+        if ($script:AnimActive -eq [bool]$enabled) { return }
+        $script:AnimActive = [bool]$enabled
+        try {
+            if ($enabled) {
+                $pulse = New-Object System.Windows.Media.Animation.DoubleAnimation
+                $pulse.From = 1.0; $pulse.To = 0.25
+                $pulse.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(650))
+                $pulse.AutoReverse = $true
+                $pulse.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+                $ElpStagePulse.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $pulse)
+
+                $RectSweep.Visibility = [System.Windows.Visibility]::Visible
+                $sweep = New-Object System.Windows.Media.Animation.DoubleAnimation
+                $sweep.From = -80.0; $sweep.To = 340.0
+                $sweep.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(1150))
+                $sweep.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+                $SweepShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $sweep)
+            } else {
+                $ElpStagePulse.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+                $ElpStagePulse.Opacity = 0.55
+                $SweepShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
+                $RectSweep.Visibility = [System.Windows.Visibility]::Collapsed
+            }
+        } catch {}
+    }
+
+    function Update-StagePills($stage, $state) {
+        try {
+            $bc = New-Object System.Windows.Media.BrushConverter
+            $bgIdle = $bc.ConvertFromString('#700B162C'); $bdIdle = $bc.ConvertFromString('#283F66'); $fgIdle = $bc.ConvertFromString('#94A3B8')
+            $bgAct  = $bc.ConvertFromString('#3838BDF8'); $bdAct  = $bc.ConvertFromString('#38BDF8'); $fgAct  = $bc.ConvertFromString('#E0F2FE')
+            $bgDone = $bc.ConvertFromString('#3010B981'); $bdDone = $bc.ConvertFromString('#34D399'); $fgDone = $bc.ConvertFromString('#A7F3D0')
+            $bgWarn = $bc.ConvertFromString('#34F59E0B'); $bdWarn = $bc.ConvertFromString('#FBBF24'); $fgWarn = $bc.ConvertFromString('#FDE68A')
+            $bgErr  = $bc.ConvertFromString('#38EF4444'); $bdErr  = $bc.ConvertFromString('#F87171'); $fgErr  = $bc.ConvertFromString('#FECACA')
+
+            $pills = @(
+                @($StgPrepare,  $TxtStgPrepare,  0),
+                @($StgDownload, $TxtStgDownload, 1),
+                @($StgExtract,  $TxtStgExtract,  2),
+                @($StgDone,     $TxtStgDone,     3)
+            )
+            $activeIdx = 0
+            switch ($stage) {
+                'prepare'   { $activeIdx = 0 }
+                'download'  { $activeIdx = 1 }
+                'extract'   { $activeIdx = 2 }
+                'install'   { $activeIdx = 2 }
+                'drivers'   { $activeIdx = 2 }
+                'completed' { $activeIdx = 3 }
+                default     { $activeIdx = 0 }
+            }
+
+            foreach ($p in $pills) {
+                $b = $p[0]; $t = $p[1]; $idx = $p[2]
+                if ($state -eq 'completed') {
+                    $b.Background = $bgDone; $b.BorderBrush = $bdDone; $t.Foreground = $fgDone
+                } elseif ($state -eq 'error' -or $state -eq 'cancelled') {
+                    if ($idx -eq $activeIdx) { $b.Background = $bgErr; $b.BorderBrush = $bdErr; $t.Foreground = $fgErr }
+                    else { $b.Background = $bgIdle; $b.BorderBrush = $bdIdle; $t.Foreground = $fgIdle }
+                } elseif ($state -eq 'paused') {
+                    if ($idx -lt $activeIdx) { $b.Background = $bgDone; $b.BorderBrush = $bdDone; $t.Foreground = $fgDone }
+                    elseif ($idx -eq $activeIdx) { $b.Background = $bgWarn; $b.BorderBrush = $bdWarn; $t.Foreground = $fgWarn }
+                    else { $b.Background = $bgIdle; $b.BorderBrush = $bdIdle; $t.Foreground = $fgIdle }
+                } else {
+                    if ($idx -lt $activeIdx) { $b.Background = $bgDone; $b.BorderBrush = $bdDone; $t.Foreground = $fgDone }
+                    elseif ($idx -eq $activeIdx) { $b.Background = $bgAct; $b.BorderBrush = $bdAct; $t.Foreground = $fgAct }
+                    else { $b.Background = $bgIdle; $b.BorderBrush = $bdIdle; $t.Foreground = $fgIdle }
+                }
+            }
+            if ($state -eq 'completed') { $ElpStagePulse.Fill = $bc.ConvertFromString('#34D399') }
+            elseif ($state -eq 'error' -or $state -eq 'cancelled') { $ElpStagePulse.Fill = $bc.ConvertFromString('#F87171') }
+            elseif ($state -eq 'paused') { $ElpStagePulse.Fill = $bc.ConvertFromString('#FBBF24') }
+            else { $ElpStagePulse.Fill = $bc.ConvertFromString('#38BDF8') }
         } catch {}
     }
 
@@ -2718,7 +3147,7 @@ try {
         $useGpt = $false
         $cleanTarget = if ($targetVal) { $targetVal.Trim() } else { '' }
         if ($modeVal -eq '4' -and $cleanTarget) {
-            $cleanTarget = $cleanTarget.TrimEnd('\\')
+            $cleanTarget = $cleanTarget.TrimEnd('.', '\\')
             if ($cleanTarget -match '^[A-Za-z]:$') { $cleanTarget += '\\' }
         }
         if (-not $isResumeRun) {
@@ -2728,10 +3157,12 @@ try {
                 $diskNum = $pick.Number
                 $useGpt = $pick.Gpt
             } elseif ($modeVal -eq '2') {
-                $drv = $cleanTarget.TrimEnd(':').ToUpper()
+                $drv = $cleanTarget.TrimEnd('.', '\\', ':').ToUpper()
                 if (-not $drv -or -not (Test-Path ($drv + ':\\'))) {
                     $msg = "Диск '$cleanTarget' не найден. Вставьте USB-флешку с Ventoy (нажмите кнопку USB) или выберите режим «4 — Скачать в папку на ПК»."
                     $LblProgressTask.Text = $msg
+                    $LblBuildError.Text = $msg
+                    $BrdBuildError.Visibility = [System.Windows.Visibility]::Visible
                     Add-BuildLogLine ('! ' + $msg)
                     [System.Windows.MessageBox]::Show($msg, 'ServiceUSB Builder PRO', 'OK', 'Warning') | Out-Null
                     return
@@ -2741,15 +3172,22 @@ try {
                 return
             }
         }
-        if (Test-Path $PauseFlagPath) { Remove-Item $PauseFlagPath -Force -ErrorAction SilentlyContinue }
-        if (Test-Path $StatusPath) { Remove-Item $StatusPath -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $PauseFlagPath)  { Remove-Item $PauseFlagPath  -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $CancelFlagPath) { Remove-Item $CancelFlagPath -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $StatusPath)     { Remove-Item $StatusPath     -Force -ErrorAction SilentlyContinue }
         $cfg | ConvertTo-Json -Depth 6 | Set-Content $CfgPath -Encoding UTF8
+
+        $argDrive = if ($cleanTarget) { ($cleanTarget.TrimEnd('.', '\\', ':').ToUpper() + ':') } else { '' }
+        $argPath = if ($cleanTarget) {
+            $tp = $cleanTarget.TrimEnd('\\')
+            if ($tp -match '^[A-Za-z]:$') { $tp + '\\.' } else { $tp }
+        } else { '' }
 
         $callArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ScriptPath + '"'), '-Mode', $modeVal, '-NoPrompt')
         if ($diskNum -ge 0) { $callArgs += @('-DiskNumber', [string]$diskNum) }
         if ($useGpt) { $callArgs += '-Gpt' }
-        if ($modeVal -eq '2' -and $cleanTarget) { $callArgs += @('-TargetDrive', ('"' + $cleanTarget + '"')) }
-        if ($modeVal -eq '4' -and $cleanTarget) { $callArgs += @('-TargetPath', ('"' + $cleanTarget + '"')) }
+        if ($modeVal -eq '2' -and $argDrive) { $callArgs += @('-TargetDrive', ('"' + $argDrive + '"')) }
+        if ($modeVal -eq '4' -and $argPath)  { $callArgs += @('-TargetPath', ('"' + $argPath + '"')) }
         if ($isResumeRun) { $callArgs += '-Resume' }
 
         $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -2765,23 +3203,36 @@ try {
         $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
         $psi.EnvironmentVariables['SUSB_GUI'] = '1'
         $TxtBuildLog.Clear()
-        try { Set-Content -Path $BuildLogPath -Value '' -Encoding UTF8 } catch {}
+        try { Set-Content -Path $BuildLogPath -Value ("=== Старт сборки $(Get-Date -Format 'dd.MM.yyyy HH:mm:ss') ===") -Encoding UTF8 } catch {}
         try {
             $script:BuildProcess = [System.Diagnostics.Process]::Start($psi)
             $script:BuildProcess.StandardInput.Close()
         } catch {
             $script:BuildProcess = $null
-            $LblProgressTask.Text = 'Не удалось запустить сборку: ' + $_.Exception.Message
+            $errStart = 'Не удалось запустить сборку: ' + $_.Exception.Message
+            $LblProgressTask.Text = $errStart
+            $LblBuildError.Text = $errStart
+            $BrdBuildError.Visibility = [System.Windows.Visibility]::Visible
             Add-BuildLogLine ('! ' + $_.Exception.Message)
             return
         }
+        $script:CancelRequestedAt = $null
         $script:OutTask = $script:BuildProcess.StandardOutput.ReadLineAsync()
         $script:ErrTask = $script:BuildProcess.StandardError.ReadLineAsync()
         $BtnRun.IsEnabled = $false
         $BtnPause.IsEnabled = $true
+        $BtnCancel.IsEnabled = $true
+        $BrdBuildError.Visibility = [System.Windows.Visibility]::Collapsed
+        $LblBuildError.Text = ''
         $PrgBuild.Value = 2
+        $PrgItem.Value = 0
         $LblProgressPct.Text = '2%'
-        $LblProgressTask.Text = 'Сборка запущена. Ход загрузки — в журнале ниже. Можно нажать «Пауза» в любой момент.'
+        $LblItemPct.Text = '0%'
+        $LblCurrentApp.Text = 'Инициализация сборщика...'
+        $LblCurrentStats.Text = 'Подготовка списка модулей и источников'
+        $LblProgressTask.Text = 'Сборка запущена. Можно поставить на паузу или отменить в любой момент.'
+        Update-StagePills 'prepare' 'running'
+        Set-DownloadAnim $true
     }
 
     function Open-HandbookFile {
@@ -2893,7 +3344,27 @@ try {
     $BtnPause.Add_Click({
         'pause' | Set-Content $PauseFlagPath -Encoding ASCII
         $BtnPause.IsEnabled = $false
+        $LblCurrentStats.Text = 'Пауза запрошена — сохраняю текущий .part/.aria2 файл...'
         $LblProgressTask.Text = 'Пауза запрошена — сохраняю текущий .part файл и чекпоинт session.json...'
+    })
+
+    $BtnCancel.Add_Click({
+        'cancel' | Set-Content $CancelFlagPath -Encoding ASCII
+        $BtnCancel.IsEnabled = $false
+        $BtnPause.IsEnabled = $false
+        $script:CancelRequestedAt = [DateTime]::UtcNow
+        $LblCurrentStats.Text = 'Останавливаю активную загрузку и установку...'
+        $LblProgressTask.Text = 'Отмена сборки — завершаю текущий процесс...'
+    })
+
+    $BtnOpenLog.Add_Click({
+        if (Test-Path $BuildLogPath) {
+            Start-Process notepad.exe $BuildLogPath
+        } elseif (Test-Path $GuiLogPath) {
+            Start-Process notepad.exe $GuiLogPath
+        } else {
+            Start-Process explorer.exe $Here
+        }
     })
 
     $BtnDiscardSession.Add_Click({
@@ -3110,18 +3581,71 @@ try {
                 $st = Get-Content $StatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 $PrgBuild.Value = [double]$st.percent
                 $LblProgressPct.Text = "$($st.percent)%"
-                if ($st.state -eq 'paused') {
-                    $LblProgressTask.Text = "Сборка на паузе ($($st.doneCount)/$($st.totalCount)) — можно выключать компьютер."
-                } elseif ($st.state -eq 'completed') {
+                if ($null -ne $st.itemPercent) {
+                    $PrgItem.Value = [double]$st.itemPercent
+                    $LblItemPct.Text = "$($st.itemPercent)%"
+                }
+                if ($st.current) {
+                    $LblCurrentApp.Text = [string]$st.current
+                }
+                $stgCode = if ($st.stage) { [string]$st.stage } else { 'prepare' }
+                $stState = if ($st.state) { [string]$st.state } else { 'running' }
+                Update-StagePills $stgCode $stState
+
+                $dlVal = if ($st.downloadedMb) { [double]$st.downloadedMb } else { 0 }
+                $totVal = if ($st.totalMb) { [double]$st.totalMb } else { 0 }
+                $spdVal = if ($st.speedMbps) { [double]$st.speedMbps } else { 0 }
+                $stgTxt = if ($st.stageText) { [string]$st.stageText } else { 'Обработка' }
+
+                $statsParts = @($stgTxt)
+                if ($dlVal -gt 0 -or $totVal -gt 0) {
+                    $dlStr = if ($totVal -gt 0) { "{0:N1} / {1:N1} МБ" -f $dlVal, $totVal } else { "{0:N1} МБ" -f $dlVal }
+                    $statsParts += $dlStr
+                }
+                if ($spdVal -gt 0) {
+                    $statsParts += ("{0:N1} МБ/с" -f $spdVal)
+                }
+                $LblCurrentStats.Text = ($statsParts -join ' · ')
+
+                if ($st.lastError) {
+                    $LblBuildError.Text = "Последняя ошибка: $($st.lastError)"
+                    $BrdBuildError.Visibility = [System.Windows.Visibility]::Visible
+                } elseif ($stState -eq 'completed' -or $stState -eq 'cancelled') {
+                    $BrdBuildError.Visibility = [System.Windows.Visibility]::Collapsed
+                }
+
+                if ($stState -eq 'paused') {
+                    Set-DownloadAnim $false
+                    $LblProgressTask.Text = "На паузе ($($st.doneCount)/$($st.totalCount)) — можно выключать компьютер."
+                } elseif ($stState -eq 'cancelled') {
+                    Set-DownloadAnim $false
+                    $LblProgressTask.Text = "Отменено пользователем ($($st.doneCount)/$($st.totalCount))."
+                } elseif ($stState -eq 'error') {
+                    Set-DownloadAnim $false
+                    $LblProgressTask.Text = "Ошибка сборки — нажмите «Открыть лог» для подробностей."
+                } elseif ($stState -eq 'completed') {
+                    Set-DownloadAnim $false
                     $LblProgressTask.Text = "Сборка полностью завершена ($($st.doneCount)/$($st.totalCount))!"
                 } else {
-                    $LblProgressTask.Text = "Обработка: $($st.current) ($($st.doneCount)/$($st.totalCount))"
+                    Set-DownloadAnim $true
+                    $LblProgressTask.Text = "Модуль $($st.doneCount)/$($st.totalCount) · обновлено $($st.updatedAt)"
                 }
             } catch {}
         }
 
         if ($script:BuildProcess -ne $null) {
             Pump-BuildOutput
+            if (-not $script:BuildProcess.HasExited -and $script:CancelRequestedAt -ne $null) {
+                if (([DateTime]::UtcNow - $script:CancelRequestedAt).TotalSeconds -ge 2.2) {
+                    try { & taskkill.exe /PID $script:BuildProcess.Id /T /F *> $null } catch {}
+                    $script:CancelRequestedAt = $null
+                    Add-BuildLogLine '! Сборка принудительно остановлена пользователем.'
+                    $LblCurrentApp.Text = 'Сборка отменена'
+                    $LblCurrentStats.Text = 'Операция остановлена пользователем'
+                    Update-StagePills 'prepare' 'cancelled'
+                    Set-DownloadAnim $false
+                }
+            }
             if ($script:BuildProcess.HasExited) {
                 for ($k = 0; $k -lt 40 -and ($script:OutTask -ne $null -or $script:ErrTask -ne $null); $k++) {
                     if ($script:OutTask -ne $null) { try { [void]$script:OutTask.Wait(100) } catch {} }
@@ -3129,14 +3653,27 @@ try {
                     Pump-BuildOutput
                 }
                 $exitCode = $script:BuildProcess.ExitCode
-                if ($exitCode -ne 0 -and $exitCode -ne $null) {
-                    $LblProgressTask.Text = "Сборка завершилась с ошибкой (код $exitCode). Подробности — в журнале ниже."
+                Set-DownloadAnim $false
+                if ($script:CancelRequestedAt -ne $null) {
+                    Update-StagePills 'prepare' 'cancelled'
+                    $LblCurrentApp.Text = 'Сборка отменена'
+                    $LblCurrentStats.Text = 'Операция остановлена пользователем'
+                    $LblProgressTask.Text = 'Сборка отменена.'
+                } elseif ($exitCode -ne 0 -and $exitCode -ne $null) {
+                    Update-StagePills 'download' 'error'
+                    $LblProgressTask.Text = "Сборка завершилась с ошибкой (код $exitCode). Нажмите «Открыть лог»."
+                    if (-not $LblBuildError.Text) {
+                        $LblBuildError.Text = "Процесс завершился с кодом $exitCode — подробности в build.log (кнопка «Открыть лог»)."
+                        $BrdBuildError.Visibility = [System.Windows.Visibility]::Visible
+                    }
                 }
                 $script:BuildProcess = $null
                 $script:OutTask = $null
                 $script:ErrTask = $null
+                $script:CancelRequestedAt = $null
                 $BtnRun.IsEnabled = $true
                 $BtnPause.IsEnabled = $false
+                $BtnCancel.IsEnabled = $false
                 Refresh-ResumeBanner
             }
         }

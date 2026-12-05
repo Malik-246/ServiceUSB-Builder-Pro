@@ -6,8 +6,9 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Square,
+  ScrollText,
   Usb,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import {
@@ -85,6 +86,7 @@ export function BuildSimulator({
   const [running, setRunning] = useState(false);
   const [paused, setPaused] = useState(false);
   const [completed, setCompleted] = useState(false);
+  const [cancelled, setCancelled] = useState(false);
   const [simulatedDrive, setSimulatedDrive] = useState('D: (SERVICE — 64 ГБ USB 3.2)');
   const [items, setItems] = useState<SimFileProgress[]>([]);
   const [logs, setLogs] = useState<SimLogEntry[]>([]);
@@ -174,12 +176,31 @@ export function BuildSimulator({
     setRunning(false);
     setPaused(false);
     setCompleted(false);
+    setCancelled(false);
     setItems([]);
     setLogs([]);
     setOverallPct(0);
     setElapsedSeconds(0);
     setResumeTriggered(false);
     glitchHappenedRef.current = false;
+  };
+
+  const cancelSimulation = () => {
+    stopTimers();
+    clearCheckpointFromStorage();
+    setSavedCheckpoint(null);
+    setRunning(false);
+    setPaused(false);
+    setCompleted(false);
+    setCancelled(true);
+    setItems((prev) =>
+      prev.map((item) =>
+        item.status === 'downloading' || item.status === 'retrying_resume' || item.status === 'extracting'
+          ? { ...item, status: 'skipped', speedMbps: 0, detail: 'Отменено пользователем' }
+          : item
+      )
+    );
+    appendLog('warn', 'Сборка отменена пользователем (cancel.flag · активные загрузки остановлены).');
   };
 
   const startLoop = (isResuming: boolean) => {
@@ -366,6 +387,7 @@ export function BuildSimulator({
     setItems(initialItems);
     setLogs([]);
     setCompleted(false);
+    setCancelled(false);
     setPaused(false);
     setResumeTriggered(false);
     setOverallPct(0);
@@ -482,6 +504,7 @@ export function BuildSimulator({
     glitchHappenedRef.current = cp.resumeTriggered;
     setPaused(false);
     setCompleted(false);
+    setCancelled(false);
     setRunning(true);
     startLoop(true);
   };
@@ -489,6 +512,35 @@ export function BuildSimulator({
   const totalQueueMb = items.reduce((acc, i) => acc + i.totalMb, 0);
   const downloadedQueueMb = items.reduce((acc, i) => acc + i.downloadedMb, 0);
   const doneItemsCount = items.filter((i) => i.status === 'done').length;
+  const activeItem =
+    items.find(
+      (i) => i.status === 'downloading' || i.status === 'retrying_resume' || i.status === 'extracting'
+    ) ||
+    items.find((i) => i.status === 'queued') ||
+    null;
+
+  const activeStageIndex = completed
+    ? 3
+    : activeItem?.status === 'extracting'
+      ? 2
+      : running || paused || cancelled
+        ? activeItem
+          ? 1
+          : 0
+        : -1;
+
+  const stageSteps = [
+    { id: 'prepare', label: '1. Подготовка' },
+    { id: 'download', label: '2. Скачивание' },
+    { id: 'extract', label: '3. Установка' },
+    { id: 'done', label: '4. Готово' },
+  ];
+
+  const activeItemPct = activeItem
+    ? Math.min(100, Math.round((activeItem.downloadedMb / (activeItem.totalMb || 1)) * 100))
+    : completed
+      ? 100
+      : 0;
 
   return (
     <div className="space-y-5">
@@ -517,11 +569,11 @@ export function BuildSimulator({
                 </button>
                 <button
                   type="button"
-                  onClick={resetSimulation}
-                  className="btn-mica inline-flex items-center gap-2 whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-medium cursor-pointer"
+                  onClick={cancelSimulation}
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-rose-400/50 bg-rose-500/20 px-4 py-2 text-sm font-semibold text-rose-100 transition hover:bg-rose-500/35 cursor-pointer"
                 >
-                  <Square className="h-4 w-4 text-rose-400" />
-                  <span>Остановить</span>
+                  <XCircle className="h-4 w-4 text-rose-300" />
+                  <span>Отмена</span>
                 </button>
               </>
             ) : paused || (savedCheckpoint && items.length === 0) ? (
@@ -544,11 +596,11 @@ export function BuildSimulator({
                 </button>
                 <button
                   type="button"
-                  onClick={resetSimulation}
-                  className="btn-mica inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-medium cursor-pointer"
+                  onClick={cancelSimulation}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-400/45 bg-rose-500/15 px-3.5 py-2 text-sm font-medium text-rose-200 transition hover:bg-rose-500/30 cursor-pointer"
                 >
-                  <RotateCcw className="h-4 w-4" />
-                  <span>Сброс</span>
+                  <XCircle className="h-4 w-4 text-rose-300" />
+                  <span>Отмена</span>
                 </button>
               </>
             ) : (
@@ -561,7 +613,7 @@ export function BuildSimulator({
                   <Play className="h-4 w-4" />
                   <span>Запустить сборку</span>
                 </button>
-                {(completed || logs.length > 0) && (
+                {(completed || cancelled || logs.length > 0) && (
                   <button
                     type="button"
                     onClick={resetSimulation}
@@ -787,6 +839,35 @@ export function BuildSimulator({
         </section>
       )}
 
+      {/* Cancelled Banner */}
+      {cancelled && !running && (
+        <section
+          role="region"
+          aria-label="Сборка отменена"
+          className="flex flex-col justify-between gap-3 rounded-2xl border border-rose-400/35 bg-rose-500/12 p-4 backdrop-blur-xl sm:flex-row sm:items-center"
+        >
+          <div className="flex items-start gap-3">
+            <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-300" />
+            <div>
+              <h2 className="text-sm font-semibold text-rose-100">
+                Сборка отменена пользователем
+              </h2>
+              <p className="mt-0.5 text-xs text-rose-200/85">
+                Все активные процессы загрузки остановлены через cancel.flag. Вы можете изменить параметры и запустить сборку заново.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={startSimulation}
+            className="btn-glow-blue inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold cursor-pointer"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>Запустить снова</span>
+          </button>
+        </section>
+      )}
+
       {/* Completion Notification Banner */}
       {completed && (
         <section
@@ -834,16 +915,133 @@ export function BuildSimulator({
               <span className="font-semibold text-sky-300">{overallPct}%</span>
             </div>
           </div>
-          <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-950/60 p-0.5 ring-1 ring-white/10">
+          <div className="relative mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-950/60 p-0.5 ring-1 ring-white/10">
             <div
               className={`h-full rounded-full transition-all duration-200 ${
-                paused
-                  ? 'bg-gradient-to-r from-amber-400 to-orange-500'
-                  : 'bg-gradient-to-r from-sky-400 to-blue-500 shadow-[0_0_10px_rgba(56,189,248,0.6)]'
+                cancelled
+                  ? 'bg-gradient-to-r from-rose-500 to-rose-400'
+                  : paused
+                    ? 'bg-gradient-to-r from-amber-400 to-orange-500'
+                    : completed
+                      ? 'bg-gradient-to-r from-emerald-400 to-teal-400 shadow-[0_0_10px_rgba(52,211,153,0.5)]'
+                      : 'bg-gradient-to-r from-sky-400 to-blue-500 shadow-[0_0_10px_rgba(56,189,248,0.6)]'
               }`}
               style={{ width: `${overallPct}%` }}
             />
           </div>
+
+          {/* 4-Step Animated Stage Strip */}
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {stageSteps.map((st, idx) => {
+              const isDone = completed || (activeStageIndex > idx && !cancelled);
+              const isActive = running && activeStageIndex === idx;
+              return (
+                <div
+                  key={st.id}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                    isDone
+                      ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                      : isActive
+                        ? 'animate-stage-pulse border-sky-400/60 bg-sky-500/20 text-white'
+                        : 'border-white/10 bg-slate-950/40 text-slate-400'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isDone
+                        ? 'bg-emerald-400'
+                        : isActive
+                          ? 'animate-pulse bg-sky-300'
+                          : 'bg-slate-600'
+                    }`}
+                  />
+                  <span className="truncate">{st.label}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Dedicated Live Current App / ISO Download & Install Telemetry */}
+          {(activeItem || running || completed || paused || cancelled) && (
+            <div className="mt-3 rounded-xl border border-sky-400/25 bg-slate-950/55 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0">
+                    {running && (
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
+                    )}
+                    <span
+                      className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
+                        cancelled
+                          ? 'bg-rose-400'
+                          : paused
+                            ? 'bg-amber-400'
+                            : completed
+                              ? 'bg-emerald-400'
+                              : 'bg-sky-400'
+                      }`}
+                    />
+                  </span>
+                  <span className="truncate text-xs font-semibold text-white">
+                    {completed
+                      ? 'Все этапы завершены'
+                      : cancelled
+                        ? 'Остановлено пользователем'
+                        : activeItem
+                          ? activeItem.name
+                          : 'Подготовка среды и проверка диска...'}
+                  </span>
+                  {activeItem && !completed && (
+                    <span className="hidden shrink-0 rounded-md border border-sky-400/30 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 sm:inline">
+                      {getStrategyLabel(activeItem.strategy)}
+                    </span>
+                  )}
+                </div>
+                <span className="tabular-nums shrink-0 font-mono text-xs font-semibold text-sky-300">
+                  {activeItemPct}%
+                </span>
+              </div>
+
+              <div className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-900">
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    cancelled
+                      ? 'bg-rose-400'
+                      : paused
+                        ? 'bg-amber-400'
+                        : completed
+                          ? 'bg-emerald-400'
+                          : 'bg-gradient-to-r from-cyan-400 via-sky-400 to-blue-500'
+                  }`}
+                  style={{ width: `${activeItemPct}%` }}
+                />
+                {running && (
+                  <div
+                    aria-hidden="true"
+                    className="animate-progress-sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/40 to-transparent"
+                  />
+                )}
+              </div>
+
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+                <span className="truncate">
+                  {completed
+                    ? 'Готово к работе с USB-накопителем'
+                    : cancelled
+                      ? 'Временные процессы остановлены'
+                      : activeItem
+                        ? activeItem.detail
+                        : 'Инициализация'}
+                </span>
+                {activeItem && (
+                  <span className="tabular-nums shrink-0 font-mono text-sky-200">
+                    {formatSize(activeItem.downloadedMb)} / {formatSize(activeItem.totalMb)}
+                    {activeItem.speedMbps > 0 ? ` · ${activeItem.speedMbps} МБ/с` : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {items.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">
@@ -894,10 +1092,16 @@ export function BuildSimulator({
         {/* Dark Glass PowerShell Terminal Log */}
         <section className="mica-card flex flex-col rounded-2xl p-4 text-slate-100 lg:col-span-5">
           <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-            <span className="font-mono text-xs font-medium text-sky-200">
-              PowerShell · Build-ServiceUSB.ps1
+            <span className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-sky-200">
+              <ScrollText className="h-3.5 w-3.5 text-sky-300" />
+              <span>build.log · Build-ServiceUSB.ps1</span>
             </span>
-            {paused ? (
+            {cancelled ? (
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-rose-300">
+                <XCircle className="h-3 w-3" />
+                Отменено
+              </span>
+            ) : paused ? (
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-amber-300">
                 <Pause className="h-3 w-3" />
                 На паузе (session.json)
