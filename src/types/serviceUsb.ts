@@ -30,6 +30,7 @@ export interface ToolEntry {
   extract?: boolean;
   pick?: string;
   always?: boolean;
+  sha256?: string;
   note?: string;
   // Enhanced automation fields
   fidoWin?: '11' | '10';

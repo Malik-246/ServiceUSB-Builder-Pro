@@ -3,6 +3,8 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +14,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+)
+
+const (
+	maxLogBytes       = 512 * 1024
+	payloadListMarker = ".payload_files"
 )
 
 type config struct {
@@ -42,22 +49,36 @@ func loadConfig(exeDir string) config {
 
 func apiBase() string {
 	if v := os.Getenv("SUSB_API"); v != "" {
-		return v
+		return strings.TrimRight(v, "/")
 	}
 	return "https://api.github.com"
 }
 
+func rotateLogIfNeeded(logPath string, maxBytes int64) {
+	st, err := os.Stat(logPath)
+	if err != nil || st.Size() < maxBytes {
+		return
+	}
+	_ = os.Remove(logPath + ".old")
+	_ = os.Rename(logPath, logPath+".old")
+}
+
 func logf(dir, format string, a ...any) {
-	f, err := os.OpenFile(filepath.Join(dir, "update.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	logPath := filepath.Join(dir, "update.log")
+	rotateLogIfNeeded(logPath, maxLogBytes)
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s  %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, a...))
+	_, _ = fmt.Fprintf(f, "%s  %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, a...))
 }
 
 func get(url, token, accept string, timeout time.Duration) ([]byte, error) {
-	req, _ := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", "ServiceUSB-Builder")
 	if accept != "" {
 		req.Header.Set("Accept", accept)
@@ -97,10 +118,68 @@ func (r release) download(c config, name string, timeout time.Duration) ([]byte,
 	return nil, fmt.Errorf("в релизе нет файла %s", name)
 }
 
-// Релиз "latest" создаёт GitHub Actions: ServiceUSB-Builder-Pro.exe + payload.zip (скрипты).
+func (r release) hasAsset(name string) bool {
+	for _, a := range r.Assets {
+		if strings.EqualFold(a.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseChecksums(body []byte) map[string]string {
+	out := make(map[string]string)
+	for _, rawLine := range strings.Split(string(body), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		if len(hash) != 64 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		name = path.Base(strings.ReplaceAll(name, "\\", "/"))
+		out[name] = hash
+	}
+	return out
+}
+
+func verifyAssetChecksum(c config, rel release, assetName string, data []byte) error {
+	var sumAssetName string
+	switch {
+	case rel.hasAsset("checksums.txt"):
+		sumAssetName = "checksums.txt"
+	case rel.hasAsset("sha256sums.txt"):
+		sumAssetName = "sha256sums.txt"
+	default:
+		return nil
+	}
+	sumBytes, err := rel.download(c, sumAssetName, 15*time.Second)
+	if err != nil {
+		return fmt.Errorf("не удалось скачать %s: %w", sumAssetName, err)
+	}
+	sums := parseChecksums(sumBytes)
+	expected, ok := sums[assetName]
+	if !ok {
+		return nil
+	}
+	digest := sha256.Sum256(data)
+	actual := hex.EncodeToString(digest[:])
+	if actual != expected {
+		return fmt.Errorf("SHA-256 для %s не совпал (ожидался %s, получен %s)", assetName, expected, actual)
+	}
+	return nil
+}
+
+// Релиз "latest" создаёт GitHub Actions: ServiceUSB-Builder-Pro.exe + payload.zip + checksums.txt.
 func fetchRelease(c config) (release, error) {
 	var r release
-	b, err := get(apiBase()+"/repos/"+c.Repo+"/releases/tags/latest", c.Token, "application/vnd.github+json", 15*time.Second)
+	b, err := get(apiBase()+"/repos/"+c.Repo+"/releases/tags/latest", c.Token, "application/vnd.github+json", 5*time.Second)
 	if err != nil {
 		return r, err
 	}
@@ -113,6 +192,26 @@ func fetchRelease(c config) (release, error) {
 	return r, nil
 }
 
+func cleanupStalePayloadFiles(dir string, currentFiles []string) {
+	keepSet := make(map[string]struct{}, len(currentFiles))
+	for _, f := range currentFiles {
+		keepSet[f] = struct{}{}
+	}
+	markerPath := filepath.Join(dir, payloadListMarker)
+	if prevBytes, err := os.ReadFile(markerPath); err == nil {
+		for _, line := range strings.Split(string(prevBytes), "\n") {
+			rel := strings.TrimSpace(line)
+			if rel == "" || rel == "tools.json" || rel == "secrets.json" || strings.HasPrefix(rel, "..") || path.IsAbs(rel) {
+				continue
+			}
+			if _, keep := keepSet[rel]; !keep {
+				_ = os.Remove(filepath.Join(dir, filepath.FromSlash(rel)))
+			}
+		}
+	}
+	_ = os.WriteFile(markerPath, []byte(strings.Join(currentFiles, "\n")), 0o644)
+}
+
 // updateFiles скачивает скрипты из релиза, если появилась новая сборка.
 // n=-1 — обновление не требовалось.
 func updateFiles(c config, dir string, rel release) (int, error) {
@@ -123,10 +222,14 @@ func updateFiles(c config, dir string, rel release) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	if err := verifyAssetChecksum(c, rel, "payload.zip", zb); err != nil {
+		return -1, err
+	}
 	zr, err := zip.NewReader(bytes.NewReader(zb), int64(len(zb)))
 	if err != nil {
 		return -1, err
 	}
+	var unpacked []string
 	n := 0
 	for _, f := range zr.File {
 		relPath := path.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
@@ -138,7 +241,7 @@ func updateFiles(c config, dir string, rel release) (int, error) {
 			return -1, err
 		}
 		data, err := io.ReadAll(rc)
-		rc.Close()
+		_ = rc.Close()
 		if err != nil {
 			return -1, err
 		}
@@ -146,11 +249,13 @@ func updateFiles(c config, dir string, rel release) (int, error) {
 		if err := writeFile(filepath.Join(dir, filepath.FromSlash(relPath)), data, keep); err != nil {
 			return -1, err
 		}
+		unpacked = append(unpacked, relPath)
 		n++
 	}
 	if n == 0 {
 		return -1, fmt.Errorf("payload.zip пустой")
 	}
+	cleanupStalePayloadFiles(dir, unpacked)
 	return n, os.WriteFile(filepath.Join(dir, ".version"), []byte(rel.Name), 0o644)
 }
 
@@ -166,15 +271,18 @@ func selfUpdate(c config, exe string, rel release) (bool, error) {
 	if len(data) < 1<<20 || data[0] != 'M' || data[1] != 'Z' {
 		return false, fmt.Errorf("скачанный файл не похож на exe")
 	}
+	if err := verifyAssetChecksum(c, rel, "ServiceUSB-Builder-Pro.exe", data); err != nil {
+		return false, err
+	}
 	if err := os.WriteFile(exe+".new", data, 0o755); err != nil {
 		return false, err
 	}
-	os.Remove(exe + ".old")
+	_ = os.Remove(exe + ".old")
 	if err := os.Rename(exe, exe+".old"); err != nil {
 		return false, err
 	}
 	if err := os.Rename(exe+".new", exe); err != nil {
-		os.Rename(exe+".old", exe)
+		_ = os.Rename(exe+".old", exe)
 		return false, err
 	}
 	return true, nil

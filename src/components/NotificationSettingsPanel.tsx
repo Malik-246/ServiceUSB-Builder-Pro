@@ -35,7 +35,7 @@ export function NotificationSettingsPanel({
               Система уведомлений о готовности файлов
             </h1>
             <p className="mt-0.5 text-xs text-slate-300">
-              Активных каналов: <span className="tabular-nums font-semibold text-sky-300">{activeChannelsCount}</span> · Все выбранные каналы автоматически прописываются в Build-ServiceUSB.ps1 и tools.json.
+              Активных каналов: <span className="tabular-nums font-semibold text-sky-300">{activeChannelsCount}</span> · Флаги каналов сохраняются в tools.json, а токены и Webhook URL — в отдельный secrets.json.
             </p>
           </div>
           <button

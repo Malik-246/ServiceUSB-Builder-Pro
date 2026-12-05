@@ -24,10 +24,15 @@ describe('scriptGenerator', () => {
     );
 
     const parsed = JSON.parse(bundle.toolsJson);
+    const secrets = JSON.parse(bundle.secretsJson);
     assert.equal(parsed.ninite_apps, 'chrome-7zip-vlc');
     assert.equal(parsed.tools.length, DEFAULT_TOOLS.length);
     assert.equal(parsed.notifications.telegram_enabled, true);
-    assert.equal(parsed.notifications.telegram_chat_id, '99999');
+    assert.equal(parsed.notifications.telegram_bot_token, undefined);
+    assert.equal(parsed.notifications.telegram_chat_id, undefined);
+    assert.equal(secrets.telegram_bot_token, '123:ABC');
+    assert.equal(secrets.telegram_chat_id, '99999');
+    assert.ok(!bundle.buildPs1.includes('123:ABC'));
     assert.equal(parsed.driver_packs.preset, 'network_essential');
     assert.ok(parsed.driver_packs.masks.includes('DP_LAN'));
 
@@ -155,6 +160,10 @@ describe('scriptGenerator', () => {
     assert.match(bundle.guiPs1, /StgExtract/);
     assert.match(bundle.guiPs1, /StgDone/);
     assert.match(bundle.guiPs1, /iVBORw0KGgoAAAANSUhEUg/);
+    assert.match(bundle.buildPs1, /Test-DownloadedFileIntegrity/);
+    assert.match(bundle.buildPs1, /\$VerifyChecksums/);
+    assert.match(bundle.buildPs1, /\$ParallelStreams/);
+    assert.match(bundle.buildPs1, /secrets\.json/);
     assert.ok(!bundle.buildPs1.includes(`.Trim("'\\"')`));
     assert.match(bundle.buildPs1, /\.Trim\(\[char\]39, \[char\]34\)/);
   });
