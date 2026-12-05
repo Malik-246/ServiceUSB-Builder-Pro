@@ -205,65 +205,67 @@ export default function App() {
         />
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-5 pb-6 sm:px-6">
-          {activeTab === 'overview' && (
-            <ImprovementsPanel
-              tools={tools}
-              driverSettings={driverSettings}
-              stats={stats}
-              onToggleTool={handleToggleTool}
-              onChangeDriverSettings={handleDriverSettingsChange}
-              onNavigate={setActiveTab}
-            />
-          )}
+          <div key={activeTab} className="animate-tab-in">
+            {activeTab === 'overview' && (
+              <ImprovementsPanel
+                tools={tools}
+                driverSettings={driverSettings}
+                stats={stats}
+                onToggleTool={handleToggleTool}
+                onChangeDriverSettings={handleDriverSettingsChange}
+                onNavigate={setActiveTab}
+              />
+            )}
 
-          {activeTab === 'catalog' && (
-            <ToolCatalog
-              tools={tools}
-              niniteApps={niniteApps}
-              driverSettings={driverSettings}
-              stats={stats}
-              onToggleTool={handleToggleTool}
-              onAddTool={handleAddTool}
-              onRemoveTool={handleRemoveTool}
-              onToggleNiniteApp={handleToggleNiniteApp}
-              onChangeDriverSettings={handleDriverSettingsChange}
-              onResetDefaults={handleResetDefaults}
-            />
-          )}
+            {activeTab === 'catalog' && (
+              <ToolCatalog
+                tools={tools}
+                niniteApps={niniteApps}
+                driverSettings={driverSettings}
+                stats={stats}
+                onToggleTool={handleToggleTool}
+                onAddTool={handleAddTool}
+                onRemoveTool={handleRemoveTool}
+                onToggleNiniteApp={handleToggleNiniteApp}
+                onChangeDriverSettings={handleDriverSettingsChange}
+                onResetDefaults={handleResetDefaults}
+              />
+            )}
 
-          {activeTab === 'handbook' && (
-            <HandbookView onDownloadHandbook={handleDownloadHandbook} />
-          )}
+            {activeTab === 'handbook' && (
+              <HandbookView onDownloadHandbook={handleDownloadHandbook} />
+            )}
 
-          {activeTab === 'notifications' && (
-            <NotificationSettingsPanel
-              settings={notifications}
-              onChange={setNotifications}
-              onTestNotification={handleTestNotification}
-            />
-          )}
+            {activeTab === 'notifications' && (
+              <NotificationSettingsPanel
+                settings={notifications}
+                onChange={setNotifications}
+                onTestNotification={handleTestNotification}
+              />
+            )}
 
-          {activeTab === 'simulator' && (
-            <BuildSimulator
-              tools={tools}
-              buildOptions={buildOptions}
-              notifications={notifications}
-              driverSettings={driverSettings}
-              onUpdateBuildOptions={setBuildOptions}
-              onBuildFinished={(summary, channels) => {
-                void fireConfiguredAlerts('Флешка сервисника готова', summary, channels);
-              }}
-            />
-          )}
+            {activeTab === 'simulator' && (
+              <BuildSimulator
+                tools={tools}
+                buildOptions={buildOptions}
+                notifications={notifications}
+                driverSettings={driverSettings}
+                onUpdateBuildOptions={setBuildOptions}
+                onBuildFinished={(summary, channels) => {
+                  void fireConfiguredAlerts('Флешка сервисника готова', summary, channels);
+                }}
+              />
+            )}
 
-          {activeTab === 'export' && (
-            <CodeExportView
-              bundle={bundle}
-              buildOptions={buildOptions}
-              onUpdateBuildOptions={setBuildOptions}
-              onDownloadZip={handleDownloadZip}
-            />
-          )}
+            {activeTab === 'export' && (
+              <CodeExportView
+                bundle={bundle}
+                buildOptions={buildOptions}
+                onUpdateBuildOptions={setBuildOptions}
+                onDownloadZip={handleDownloadZip}
+              />
+            )}
+          </div>
         </main>
 
         <FloatingDock

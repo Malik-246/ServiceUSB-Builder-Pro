@@ -9,13 +9,25 @@ import (
 )
 
 var (
-	shell32  = syscall.NewLazyDLL("shell32.dll")
-	user32   = syscall.NewLazyDLL("user32.dll")
-	shellExe = shell32.NewProc("ShellExecuteW")
-	msgBox   = user32.NewProc("MessageBoxW")
+	shell32     = syscall.NewLazyDLL("shell32.dll")
+	user32      = syscall.NewLazyDLL("user32.dll")
+	shellExe    = shell32.NewProc("ShellExecuteW")
+	shNotify    = shell32.NewProc("SHChangeNotify")
+	setAppModel = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
+	msgBox      = user32.NewProc("MessageBoxW")
 )
 
 func u16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
+
+func notifyShellIconChange() {
+	shNotify.Call(0x08000000, 0, 0, 0)
+}
+
+func setAppUserModelID(id string) {
+	if id != "" {
+		setAppModel.Call(uintptr(unsafe.Pointer(u16(id))))
+	}
+}
 
 func message(title, text string) {
 	msgBox.Call(0, uintptr(unsafe.Pointer(u16(text))), uintptr(unsafe.Pointer(u16(title))), 0x10)

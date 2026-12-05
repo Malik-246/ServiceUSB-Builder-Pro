@@ -89,8 +89,17 @@ describe('scriptGenerator', () => {
     assert.match(bundle.guiPs1, /BtnResumeSession/);
     assert.match(bundle.guiPs1, /BtnOpenFolder/);
     assert.match(bundle.guiPs1, /WinConsoleHelper/);
+    assert.match(bundle.guiPs1, /SetCurrentProcessExplicitAppUserModelID/);
+    assert.match(bundle.guiPs1, /\$Window\.Icon = \$iconFrame/);
+    assert.match(bundle.guiPs1, /\$IconPngBase64/);
+    assert.match(bundle.guiPs1, /Storyboard/);
+    assert.match(bundle.guiPs1, /DoubleAnimation/);
+    assert.match(bundle.guiPs1, /Invoke-PanelReveal/);
     assert.match(bundle.guiPs1, /BtnCheckUpdate/);
     assert.match(bundle.guiPs1, /BrdUpdate/);
+    assert.match(bundle.guiPs1, /SUSB_BUILD_ID/);
+    assert.match(bundle.guiPs1, /PendingUpdateSha/);
+    assert.match(bundle.guiPs1, /\$tag -eq 'latest'/);
     assert.match(bundle.guiPs1, /DownloadStringTaskAsync/);
     assert.match(bundle.guiPs1, /TxtBuildLog/);
     assert.match(bundle.guiPs1, /Show-UsbPicker/);

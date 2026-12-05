@@ -36,12 +36,18 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     0 14px 34px -16px rgba(2, 6, 23, 0.72);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.mica-card:hover {
+  border-color: rgba(125, 211, 252, 0.34);
 }
 
 .mica-subcard {
   background: rgba(9, 17, 34, 0.48);
   border: 1px solid rgba(148, 163, 184, 0.16);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
 }
 
 .mica-rail {
@@ -60,6 +66,43 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     0 20px 44px -12px rgba(2, 6, 23, 0.85);
 }
+
+@keyframes micaFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tabReveal {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-tab-in {
+  animation: tabReveal 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-card-in {
+  animation: micaFadeUp 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-delay-1 { animation-delay: 0.03s; }
+.anim-delay-2 { animation-delay: 0.07s; }
+.anim-delay-3 { animation-delay: 0.11s; }
+.anim-delay-4 { animation-delay: 0.15s; }
+.anim-delay-5 { animation-delay: 0.19s; }
+.anim-delay-6 { animation-delay: 0.23s; }
 
 /* Tactile Pill & Mica Buttons */
 .btn-glow-blue {
@@ -175,6 +218,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-tab-in,
+  .animate-card-in {
+    animation: none;
+  }
+  .mica-card,
+  .mica-subcard,
   .btn-glow-blue,
   .btn-glow-amber,
   .btn-mica,

@@ -52,7 +52,7 @@ export function ImprovementsPanel({
       {/* BENTO COCKPIT GRID (2 asymmetric rows matching approved hybrid mockup) */}
       <section aria-label="Обзор сборки Bento-кокпит" className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Bento Tile 1: Status Hero Card */}
-        <div className="mica-card flex flex-col justify-between rounded-2xl p-5 lg:col-span-5">
+        <div className="mica-card animate-card-in anim-delay-1 flex flex-col justify-between rounded-2xl p-5 lg:col-span-5">
           <div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-sky-200/80">
@@ -117,7 +117,7 @@ export function ImprovementsPanel({
         </div>
 
         {/* Bento Tile 2: Windows 11/10 ISO & WinPE Quick Toggles */}
-        <div className="mica-card flex flex-col justify-between rounded-2xl p-5 lg:col-span-3">
+        <div className="mica-card animate-card-in anim-delay-2 flex flex-col justify-between rounded-2xl p-5 lg:col-span-3">
           <div>
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-white">Windows 11/10 ISO</h2>
@@ -162,7 +162,7 @@ export function ImprovementsPanel({
         </div>
 
         {/* Bento Tile 3: Office 2021 / 2024 Offline Card */}
-        <div className="mica-card flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
+        <div className="mica-card animate-card-in anim-delay-3 flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -213,7 +213,7 @@ export function ImprovementsPanel({
         </div>
 
         {/* Bento Tile 4: Drivers SDI / SDIO Card */}
-        <div className="mica-card flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
+        <div className="mica-card animate-card-in anim-delay-4 flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -287,7 +287,7 @@ export function ImprovementsPanel({
         </div>
 
         {/* Bento Tile 5: Built-in Handbook & Notifications Quick Card */}
-        <div className="mica-card flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
+        <div className="mica-card animate-card-in anim-delay-5 flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
           <div>
             <div className="flex items-center gap-2">
               <BookOpen className="h-4 w-4 text-emerald-300" />
@@ -339,7 +339,7 @@ export function ImprovementsPanel({
         </div>
 
         {/* Bento Tile 6: Live Throughput Sparkline Card */}
-        <div className="mica-card flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
+        <div className="mica-card animate-card-in anim-delay-6 flex flex-col justify-between rounded-2xl p-5 lg:col-span-4">
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">

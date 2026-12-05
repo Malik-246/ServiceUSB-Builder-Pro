@@ -1302,8 +1302,12 @@ public static class WinConsoleHelper {
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
 }
 "@ -ErrorAction SilentlyContinue
+
+try { [WinConsoleHelper]::SetCurrentProcessExplicitAppUserModelID('ServiceUSB.Studio.PRO') | Out-Null } catch {}
 
 try {
     Add-Type -AssemblyName PresentationFramework
@@ -1311,13 +1315,15 @@ try {
     Add-Type -AssemblyName WindowsBase
     Add-Type -AssemblyName System.Windows.Forms
 
-    $CfgPath       = Join-Path $Here 'tools.json'
-    $ScriptPath    = Join-Path $Here 'Build-ServiceUSB.ps1'
-    $SessionPath   = Join-Path $Here 'last-session.json'
-    $StatusPath    = Join-Path $Here 'live-status.json'
-    $BuildLogPath  = Join-Path $Here 'build.log'
-    $PauseFlagPath = Join-Path $Here 'pause.flag'
-    $HandbookPath  = Join-Path $Here 'Справочник сервисника.html'
+    $CfgPath            = Join-Path $Here 'tools.json'
+    $ScriptPath         = Join-Path $Here 'Build-ServiceUSB.ps1'
+    $SessionPath        = Join-Path $Here 'last-session.json'
+    $StatusPath         = Join-Path $Here 'live-status.json'
+    $BuildLogPath       = Join-Path $Here 'build.log'
+    $PauseFlagPath      = Join-Path $Here 'pause.flag'
+    $VersionMarkerPath  = Join-Path $Here '.version'
+    $EmbeddedMarkerPath = Join-Path $Here '.embedded_build'
+    $HandbookPath       = Join-Path $Here 'Справочник сервисника.html'
 
     [xml]$XAML = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -1325,7 +1331,24 @@ try {
         Title="ServiceUSB Studio PRO — Сборщик флешки сервисника"
         Height="780" Width="1180" MinHeight="680" MinWidth="980"
         WindowStartupLocation="CenterScreen"
+        Opacity="0"
         Foreground="#F8FAFC" FontFamily="Segoe UI">
+    <Window.Triggers>
+        <EventTrigger RoutedEvent="Window.Loaded">
+            <BeginStoryboard>
+                <Storyboard>
+                    <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.32">
+                        <DoubleAnimation.EasingFunction>
+                            <CubicEase EasingMode="EaseOut"/>
+                        </DoubleAnimation.EasingFunction>
+                    </DoubleAnimation>
+                    <DoubleAnimation Storyboard.TargetName="OrbBlue" Storyboard.TargetProperty="Opacity" From="0.58" To="1" Duration="0:0:4.5" AutoReverse="True" RepeatBehavior="Forever"/>
+                    <DoubleAnimation Storyboard.TargetName="OrbCyan" Storyboard.TargetProperty="Opacity" From="0.52" To="1" Duration="0:0:5.5" BeginTime="0:0:1.2" AutoReverse="True" RepeatBehavior="Forever"/>
+                    <DoubleAnimation Storyboard.TargetName="OrbTeal" Storyboard.TargetProperty="Opacity" From="0.58" To="1" Duration="0:0:6.2" BeginTime="0:0:2.1" AutoReverse="True" RepeatBehavior="Forever"/>
+                </Storyboard>
+            </BeginStoryboard>
+        </EventTrigger>
+    </Window.Triggers>
     <Window.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
             <GradientStop Color="#060B18" Offset="0"/>
@@ -1351,7 +1374,11 @@ try {
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="17"
+                                RenderTransformOrigin="0.5,0.5"
                                 Padding="{TemplateBinding Padding}">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="BdScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -1365,6 +1392,38 @@ try {
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
                             </Trigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseEnter">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.02" Duration="0:0:0.12"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.02" Duration="0:0:0.12"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseLeave">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.14"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonDown">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonUp">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.02" Duration="0:0:0.09"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.02" Duration="0:0:0.09"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -1391,7 +1450,11 @@ try {
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="1"
                                 CornerRadius="18"
+                                RenderTransformOrigin="0.5,0.5"
                                 Padding="{TemplateBinding Padding}">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="BdScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
                             <Border.Effect>
                                 <DropShadowEffect Color="#38BDF8" BlurRadius="16" ShadowDepth="0" Opacity="0.42"/>
                             </Border.Effect>
@@ -1408,6 +1471,38 @@ try {
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
                             </Trigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseEnter">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.025" Duration="0:0:0.12"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.025" Duration="0:0:0.12"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseLeave">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.14"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonDown">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonUp">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.025" Duration="0:0:0.09"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.025" Duration="0:0:0.09"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -1434,7 +1529,11 @@ try {
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="1"
                                 CornerRadius="18"
+                                RenderTransformOrigin="0.5,0.5"
                                 Padding="{TemplateBinding Padding}">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="BdScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
                             <Border.Effect>
                                 <DropShadowEffect Color="#F59E0B" BlurRadius="14" ShadowDepth="0" Opacity="0.35"/>
                             </Border.Effect>
@@ -1451,6 +1550,38 @@ try {
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
                             </Trigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseEnter">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.025" Duration="0:0:0.12"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.025" Duration="0:0:0.12"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseLeave">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.14"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonDown">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="0.97" Duration="0:0:0.07"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="0.97" Duration="0:0:0.07"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.PreviewMouseLeftButtonUp">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleX" To="1.025" Duration="0:0:0.09"/>
+                                        <DoubleAnimation Storyboard.TargetName="BdScale" Storyboard.TargetProperty="ScaleY" To="1.025" Duration="0:0:0.09"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -1477,6 +1608,9 @@ try {
                                 BorderThickness="1"
                                 CornerRadius="11"
                                 Padding="{TemplateBinding Padding}">
+                            <Border.RenderTransform>
+                                <TranslateTransform x:Name="NavShift" X="0" Y="0"/>
+                            </Border.RenderTransform>
                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -1484,6 +1618,20 @@ try {
                                 <Setter TargetName="Bd" Property="Background" Value="#401E345A"/>
                                 <Setter Property="Foreground" Value="#F8FAFC"/>
                             </Trigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseEnter">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="NavShift" Storyboard.TargetProperty="X" To="4" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
+                            <EventTrigger RoutedEvent="UIElement.MouseLeave">
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName="NavShift" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.14"/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </EventTrigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -1650,7 +1798,7 @@ try {
 
     <Grid ClipToBounds="True">
         <!-- Ambient Mica Aurora Glows -->
-        <Ellipse Width="640" Height="640" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-180,-220,0,0" IsHitTestVisible="False">
+        <Ellipse x:Name="OrbBlue" Width="640" Height="640" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-180,-220,0,0" IsHitTestVisible="False">
             <Ellipse.Fill>
                 <RadialGradientBrush>
                     <GradientStop Color="#382563EB" Offset="0"/>
@@ -1658,7 +1806,7 @@ try {
                 </RadialGradientBrush>
             </Ellipse.Fill>
         </Ellipse>
-        <Ellipse Width="580" Height="580" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-160,-160,0" IsHitTestVisible="False">
+        <Ellipse x:Name="OrbCyan" Width="580" Height="580" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-160,-160,0" IsHitTestVisible="False">
             <Ellipse.Fill>
                 <RadialGradientBrush>
                     <GradientStop Color="#3006B6D4" Offset="0"/>
@@ -1666,7 +1814,7 @@ try {
                 </RadialGradientBrush>
             </Ellipse.Fill>
         </Ellipse>
-        <Ellipse Width="700" Height="420" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,-180" IsHitTestVisible="False">
+        <Ellipse x:Name="OrbTeal" Width="700" Height="420" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,-180" IsHitTestVisible="False">
             <Ellipse.Fill>
                 <RadialGradientBrush>
                     <GradientStop Color="#280E7490" Offset="0"/>
@@ -1685,14 +1833,14 @@ try {
             <Border Grid.Column="0" Background="#B0070E20" BorderBrush="#263B5E" BorderThickness="0,0,1,0" Padding="14,18">
                 <DockPanel LastChildFill="True">
                     <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,22">
-                        <Border Width="36" Height="36" CornerRadius="10" Margin="0,0,10,0">
+                        <Border Width="36" Height="36" CornerRadius="10" Margin="0,0,10,0" ClipToBounds="True">
                             <Border.Background>
                                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Color="#38BDF8" Offset="0"/>
-                                    <GradientStop Color="#2563EB" Offset="1"/>
+                                    <GradientStop Color="#0E2247" Offset="0"/>
+                                    <GradientStop Color="#09152E" Offset="1"/>
                                 </LinearGradientBrush>
                             </Border.Background>
-                            <TextBlock Text="USB" FontSize="12" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Image x:Name="ImgSideLogo" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
                         </Border>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="ServiceUSB" FontSize="15" FontWeight="Bold" Foreground="#F8FAFC"/>
@@ -1744,6 +1892,9 @@ try {
                 <!-- STATUS BANNERS: GITHUB UPDATE + PAUSE / RESUME -->
                 <StackPanel Grid.Row="1">
                     <Border x:Name="BrdUpdate" Visibility="Collapsed" Background="#CC0C2847" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="14" Padding="14,10" Margin="0,0,0,12">
+                        <Border.RenderTransform>
+                            <TranslateTransform Y="0"/>
+                        </Border.RenderTransform>
                         <DockPanel LastChildFill="False">
                             <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
                                 <TextBlock x:Name="LblUpdateTitle" Text="Доступна новая версия на GitHub" FontSize="13" FontWeight="Bold" Foreground="#BAE6FD"/>
@@ -1757,6 +1908,9 @@ try {
                     </Border>
 
                     <Border x:Name="BrdResume" Visibility="Collapsed" Background="#CC3B1A06" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="14" Padding="14,10" Margin="0,0,0,12">
+                        <Border.RenderTransform>
+                            <TranslateTransform Y="0"/>
+                        </Border.RenderTransform>
                         <DockPanel LastChildFill="False">
                             <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
                                 <TextBlock Text="Найдена приостановленная сборка" FontSize="13" FontWeight="Bold" Foreground="#FDE68A"/>
@@ -1772,6 +1926,9 @@ try {
 
                 <!-- PAGE 1: BENTO COCKPIT -->
                 <Grid x:Name="PnlOverview" Grid.Row="2" Visibility="Visible">
+                    <Grid.RenderTransform>
+                        <TranslateTransform Y="0"/>
+                    </Grid.RenderTransform>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="1.18*"/>
                         <RowDefinition Height="1*"/>
@@ -2008,6 +2165,9 @@ try {
 
                 <!-- PAGE 2: FULL TOOL CATALOG -->
                 <Border x:Name="PnlCatalog" Grid.Row="2" Visibility="Collapsed" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16">
+                    <Border.RenderTransform>
+                        <TranslateTransform Y="0"/>
+                    </Border.RenderTransform>
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
@@ -2042,6 +2202,9 @@ try {
 
                 <!-- PAGE 3: BUILT-IN HANDBOOK PREVIEW -->
                 <Border x:Name="PnlHandbook" Grid.Row="2" Visibility="Collapsed" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="18">
+                    <Border.RenderTransform>
+                        <TranslateTransform Y="0"/>
+                    </Border.RenderTransform>
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
@@ -2112,6 +2275,18 @@ try {
 
     $Reader = New-Object System.Xml.XmlNodeReader $XAML
     $Window = [Windows.Markup.XamlReader]::Load($Reader)
+
+    # Встроенная иконка приложения (убирает иконку PowerShell в шапке окна и панели задач)
+    $IconPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAR7klEQVR42u3bZ3CUd37A8XvvF5mJczYSuFxexhMbcWOPMULS9r7qxVQJsI27sTPx+FzO9tk0IYGkRb0LdQkhEL0Xl3PiK75cfBQJg3w2LnfJJZdcysA/339Z6VEB7crHq6CZ78CstIt+n6fss8/z8L3v3fq69XXr69bXDb5uu33OvIdWvlyaV3N8tKjvN0LVf9Z0ThTtlJ23dEE3EG14YjsnNzJe/zT1TVPvNPWMiEJTXtX7ow+teK30ttsT5n2n4e8LrlxX2Psp/+inYubhx4dexaBTG5lS0cDIRIB4IKYgXAThIgCWui+K+wKr181q+LQXt/YU9v7z2PCZVWeE7a1BkfRso0h6rlkseK5FLHi+TSx4YYdYsK6dOsQPX+ykLvHDl7pNPdRrqY/vW1qnW/CC6XnTc/SsLukZ09P9Iukp05O0tl/Mlz1hepwe6xdprx0TGRU/n4CQtm57zyyWvB7+0ZaPxfyn60RC4A2REHxLJIR/IhLT3xWJGetFYuZGMTdrs5ibXSzm5pSIebmltFXMy9tGZVROFaYI37OUE+F523VZlGnK2M7rU5hCpiAFtosEP/nIa/JsF3Pc5CJnpZjj0N1prxTz1wyIgsbfgPAZCJ+xJqxZF/M2L4eXq74c/t6c9Wb4Nxn+bTP8Bn5phs9m+JwtevA8M3g+Q+czcEHEtF2XX6nLM+Wacii7ktczZVIGpVeCYApRkAKVIJCPvCZPFQjkIic5yF4FQrW4J9Q8ASGmfYLc4UW3+/lP1Yo5fjN8SA7/jlryU4eXg7PECyrEXY9GaDtVmqpM1eKuAlN+NT9PeZRLObq52ZRFmZRB6dUAVOlCFKRANQjkIy95dHPc5CInOWpAIFsNa8KgBui5JB5a8XrpjAB51XJv/6nIqDzN8K+z9H/M8G/xS5jhMy3D5zF8PsMXlDMgwy9h8CUMvZSBl1abanRLanWPmgoov5bXqAHBlEPZNSBQJmVQeg3/NoVMQQrUgEA+8pKH3AzsqtU5yUF2stWxT/ilAsir+nB0RoDo0k97c8Asfct2f93hI3p4Br97WTXViLuX11KdbplpaR0/Z3qUCii/jteiXFMOKNm1IFAmZVB6LQgUoiAFdAl+8pGXPOyn3HUAkNPkqAehXqS9epp3iEsKYWYAs9ef/3Q9Sz+66ke3+00MX6xX++jwSxh+aSUDMvxyBl/B4CsYdkU9Nahsr+0WWcVHRdZm0yZd5kbacES33vQuvXNEpL40yL9XBwJlUHodCBSiIAXIz9A+8tbrPORmaBc5GwAgewPvDkMAXFbNCBB920t6umF86Uf3+HJvn1uid3gFZXq1nzB8nbhnZb24p7CBGqlJrD84LA59cXVWvbt3GIB6ACidwvUgUIiCFCA/v6ePvOQhN7kY3NUIAjkaAdgbD4A+4El6pnHS0rfs9PLLxrb5seFX1unBixi8qEncs6qZP5tnPXy0uVkNIFAGpVO4AQAKUqARAF2Cj7zkIXcTCE0AkKMJgH1xAnCkl/QMLxKS275l6edEl75l1V9erZe8Gl4Pfu/qFmpVRQd5rrRX/MW9TtWDwWenDCofi35f/mz08XlZTQA0AmBKpzBDhyjYBAL5ycfv6yUPuZt1rmYQmjlI2s/wo6rYAZ5tMnt+ln4m2372lrFt/64Cy9Jnm1ervVzycvg1DP5YG+3g7zvGBvGuentsQNlkAOv35M+OAWQ3GQTKoHQK87uFKNgMAPnJx8AyL3laACAXOVtFkgTojRngrAHgRcNy9TdHe+pIb6tZ/aM7volLXy15Ofzj7dTB39v/DADNADQDQBmUTmHiICcx1AICBchPPgb2kqcVAJOrDYAD8QKcA4AXDK83ANHVXx/paQDLjq/QLH252rPkf8DwP1AAHRM2ATlYtMkA1u9N2ASyWwDQzc2kDEqncIsBaAWA/ORjYK+sDQRyk2uHSHrioAbo/TxOgPQNALD6Z20BIHrEV6GP9BRArXq7UwBFBoDVXi55ObwVYLbNy2kFgbJaAaAMSqcwhVoNQBsAJh9De3cAQG5ytQNwSA0fJ0CrAdhsASizAMgDHgOwUgPcs0ru+NgE1rSP9d0B2gCgrDYAKIPSKUwhBg6aAjsAIB8pgHYAZB0AHJ4twEYDUAIA239uFIDD3SUGYLkBKJRvey0gALCatWB1u+rPCTBPAewAgMIU0iUGKdAOAPnIy+CeDl38AOfGAcISoHgSANt/gQFYqgHuXgHASt4CCwEoahVPbD8lBn56STX6H9e+UzvPXFI9VnwKgB0WgHZdiIGD7QagAwDyMri3EwBydwJwhOF/q4oDoG0iQLYEKFef6xWA/HQnAZYBsFwe8gKwslm8d/Zr8cf/FTelM7/+BgCGTjcpAAYOUqDDAHTqFEAXAF0AHJ0twCYNkGkAcjSA/FyvAPh0Jz/g3L0MgOVNomLvr8Uf/kfc1MoHPmX4Dl24QwHMDTJwgPyyLgDIy/CebgC6RdLa7wKQbgCytrIZlOuzORKgQH7Gr1Gf7O5eCsCyRtH93kXxe37Jm1nXyUsGoBMACnUagC49vALoBoA8PQD0AHAsXoDzHAoDENIAiRkGIJt9QK48vSXP8ABQUKM/1i5hM1jaKDoA+Oa/xU2tQwGY4RVAFwBdBqBb5+sBoEcDeHoBOM7wX6jiAkiQAGEDkGkAcgDIBSAPgPwac4KjHoQGsePMiPjyv8RNre3EZQAYOmxSAAwdMMP7ewxALwC9APTNAqAPgKcBCBqAdAAyAMgqAwGAHAByq9RpLXVmR57YeLRBtJ4eEZ//ScxYff9RcVvCIxOSj8Xy3JbjFoBQt04B9Ojh/Qzu6zUAfQbgxHcACAEQLmEtACATgKwKdSZXndCU5/TkWpAvz+7Ui+ZTI+LSn67NWM00APKxWJ7bpAAYOhwdvkelAczwvj4AyNOvSlp7cpYAgU0gGIB0ADIAyJQAEX02V57QlOf08uSprXrRcHJEDP/ntRmr6psKIB+L5bkNxy7r4cMMHuoxAAwdIH+fHl4B9BuAnRaAL2MA6DUATwHgNwAhAMJbQZAA5awF8py+PKVdZU5o1iqEuhMj4hwHLzO1fRoA+Vgsz61TAGb4kB5+rhw+0GcA+nXenWr4RPcAAKfU8LMDCBSDAEBIAmxjLQAgM6IvZmRXmVPateqEZs3xYfHpH6/NWEXvVAD5WCzPrT4aBejVwysAM7zfMrwCGABg1+wA5j8JgA8APwCBLQCUshZsAwGAjAp9FSerSp3Hl6ey5+XUiUoA/olfcqbKpgGQj8Xy3Mojl/XwCqBPpZd+vwGQww/oPLsMwOnYAQolQC8Aa9vEHO9GEDYrgIQgACEAwuUgVKhLWOoqjryIkVWjTmVHjg2LX/z7tRnb2jMVQD4Wy3MjUQAz/NwAQ8v8O/XwPsvwCmCQQ+EowJU4ATwAeAHwAxAAIAhAqAyEChAi+hJWRpW+iJFVK8qPDouP/+3ajG2ZBkA+Fstzyw9LgPHh50aH91uG98rhB3Xu3QCcUcPHAXBOzH8CAPdG1gIAfAD4S0FgPxAEIARAOAKCvIZXpS9jZdaKbUeGxUd/uDalobNXpgw8U/I5073WVgmglr4ZPmAZ3meG944Pn+jeA8B7cQD0nBOFVgDPZhAA8JWAsBUEAIJsBqGIvoIbrlLX8ORlrJLDw+IDfsnp2th9NObh5c9e73VKDo1aVn0zvH+a4T16+NkDPN4q5rgAcAPgYUfoBcAHgH8bCAAEI+bytbyCW62u4RUfuiBO/+u167a+68iMw8ufudFrFB8cnbTqm+F9ZnjvxOETXUMAvB8nAM1/rFXc6QTABYC7GAQAvAD4APCXg1Chr9vLy9byym24Rmw6eEGc+JdrN+wnN0CQ35vp+ZsMwA2H95jh3UMiwbXXAvBV7AAPSADHRhA2gQCAuwQE9gNeAHwA+CtAiKhr9uqydahabADgKL/kTD23rXPK8PKxWJ674cDoxJ2eGn6XZfjdY8MnMrwG+EANHxtAtwFYA4B9AwgAOAFwAeAuBQEAbxkIAPgj6oaFxIC8dl8t3jlwQRz8/dWYchW+Oja8/Husz3tn/+j0w3t3W5Y+w7v18AnOfSLp8dkC2ACwbwIBAOcWEABwbwMBAC8Avoi+ZcWvb1x4e/8Fse93V2POyeCyeJ7ztgSYvMefZni99PcBsB+ADw3A1zEC0AOrAUgbB7hTAjgBcG0FoQwENgNvRN+r46tSd228ue+C2PPt1Zvam/tGJw0/OGn4oQnDJzgPAPDTWQCsahV3SAAbAPbNIADgAMAJgAsAdzkIEXWjkrpXx1ctXt97Qezil5yueI8Drvc6b+wdNcPvGn+7s+z0Jg8/DvD1LABSN4AAgA0A+xYQ2A84AHAC4ALAXaHu0krwyBuWqsSrQxdE3zdXpy1egOu9zmtRAM/1dnoM79pvATgIwEdxAHRpgPuLAEgBIJV3gjQAbADYSwgAB/sBJwCuCn2LmlvfrfXK0HnR/fXVaVt/5BPxdzuOxJT82eu9zitDoxMOcyfv8ScsfcdB/jzEu8A/GIBvYgSg+wsBWAxAykYQAEgDwAaAbSsIADgAcALglPfpVapb1V7ec150fHX1pvbyntFphh+67vCJzsNiwRP/qIaPG+D7yQAsBiBlMwgApBkA2zYQAHAA4IjomxRdVSKv9D3Ryi95M8sv/ZX6hCcBElx7aGjs7W664RNdRwH4WAP0xQOwskV8f9F6cUcyAIsBSCkGAYA0ANIAsJWDAIA9ou/QlDcpOqvFi4MXRNOVqzell3aPigSGT3BNN7wBcBywDH+EjgHwMzV8Ud+3MQB0GoAVADyyHgQAkgFYDEBKCQil4s5UANLKQKggAOyV+g5NR7W6R8/5o8PihcHhsdYNjli6aOkzsW53tEu6QdllS6Mq16sfMax1eHIC4DQAjujwcukzvPOIWvqJruNiwdqfqeFjB+g0AAsBeGQjCAAkA7AYgJRSAiAVgDQNcKdN3p8rb1Gt1jcoOuR9euZWNXmnlqtZ367i0ndsyJsW5HV7eeVWXryU1+/kJSx5FSfB3Ut9fL/ftJMGaJcGcALgtAzvsAw/tuqPD5/oPgHAz+MHSPn7IfH9hwFYCMAjm0EAIBmAxRrgjhQAUgFIAyANAFsVVeu7M+3mJkV5n56jUd2oNMfZQgA4LQAuAFwAuABwAeACwAWAq2/i8E6Gd04a3rHXtO86wx9Twye6Twr7j88agN/NDJAbOTkqAdJLPxR/FQVYCMAjACwCIBmAxQAsLgMBgFQAUgFIAyCtGgR9e6q8Q1PepDjHLm9VA8ABgIOP2I42IABwAuAEwAmAEwAnAE4AnAA4AXAC4ATAaQFwAOAAwDFkGX7/lJ2eHv64Gj7Rc0pkbR9Vw+fX/GrmW2UfXPZKqV4Lzou/XdbGWgDAwwAsLAYBgEUAJAOQDMDiChAASAEgFYBUANJqqQ4IAGwA2ACwA2AHwG4AHDuonTqJ4R0M72B4B8M7GN7B8A6GdzC8g+Edk4a3M7zdut1P3OmNDe8+xer/S7X0VwHwUOE7M98sfdtfzpm3skMD5Nd+Iu5ylGmAhwFYWAICAIsAWARAMgCLIwRACgApAKQCkApAWj01agAbADYAbADYAbAzvL2DALB3UTcQPTQJwA6AHQA7AHYA7ADYDYBl+ATr8Ga7l8P/ddaHYknLFTW87LbbE2P7LzR/4y9at7Lj/BjC/cvaNcDDACwsBcEALAIgGYDkShAkQA0BkAJAKgCpjSA0EQBpBsDG0rcBYAPAZgGwA2DvpT7qpxiGd0zd40e3+wVrf6GGLzLD3xd6Kr7/OpP2fHmPRrigSi/9iB3jQXH/8m7eIXo4TuilPvHAyn7xQOFOGhAPFO2iQT5H7KY9NCTmr9or5q/eR/vpAB0U89ccosN0xHSUjtFxOkEnVUlrTtFpOkPviaTH3qcP6EP1AUce48vDXHmkJw925Nud/Y2zZpv/dmx420uN8f2XGeuaUNhxYQyhsHNY1zViumhJ/6+Mwu5Lli5bGh27XbWo53NLv7X0haUvLV3RmdNa0Y+2430zdqQXfbsbX/JPzu4/TVn3CQ8u/1FpbuTM6BhA53UAum4MoBBUn+tiArhiAfhqGoCpw+fXfDIqd3gxb/O3vm593fr6f/v1f9e5T5FPifI0AAAAAElFTkSuQmCC'
+    try {
+        $iconBytes = [Convert]::FromBase64String($IconPngBase64)
+        $iconStream = New-Object System.IO.MemoryStream(,$iconBytes)
+        $iconFrame = [System.Windows.Media.Imaging.BitmapFrame]::Create($iconStream, [System.Windows.Media.Imaging.BitmapCreateOptions]::None, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+        $iconStream.Dispose()
+        $Window.Icon = $iconFrame
+        $imgSideLogo = $Window.FindName('ImgSideLogo')
+        if ($imgSideLogo) { $imgSideLogo.Source = $iconFrame }
+    } catch {}
 
     # Тёмная строка заголовка Windows 10/11 + скрытие консольного окна
     $Window.Add_SourceInitialized({
@@ -2206,12 +2381,53 @@ try {
     $script:PendingUpdateAssetUrl = ''
     $script:PendingUpdateAssetName = ''
     $script:PendingUpdateTag = ''
+    $script:PendingUpdateSha = ''
+    $script:LocalBuildSha = ''
+    if (Test-Path $VersionMarkerPath) {
+        try {
+            $vFile = (Get-Content $VersionMarkerPath -Raw -Encoding UTF8).Trim()
+            if ($vFile -and $vFile -ne 'dev') { $script:LocalBuildSha = $vFile }
+        } catch {}
+    }
+    if (-not $script:LocalBuildSha -and $env:SUSB_BUILD_ID -and $env:SUSB_BUILD_ID -ne 'dev') {
+        $script:LocalBuildSha = $env:SUSB_BUILD_ID.Trim()
+    }
+    if (-not $script:LocalBuildSha -and (Test-Path $EmbeddedMarkerPath)) {
+        try {
+            $emb = (Get-Content $EmbeddedMarkerPath -Raw -Encoding UTF8).Trim()
+            if ($emb -and $emb -ne 'dev') { $script:LocalBuildSha = $emb }
+        } catch {}
+    }
+    $script:ExeLauncherPath = ''
+    if ($env:SUSB_EXE_PATH -and (Test-Path $env:SUSB_EXE_PATH)) {
+        $script:ExeLauncherPath = $env:SUSB_EXE_PATH
+    }
     $BtnCheckUpdate.Content = "Обновления v$($script:LocalAppVersion)"
+
+    function Invoke-PanelReveal($el, $slideY = 10) {
+        if (-not $el) { return }
+        try {
+            $ease = New-Object System.Windows.Media.Animation.CubicEase
+            $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+            $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(220))
+            $opAnim = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList ([double]0.15), ([double]1.0), $dur
+            $opAnim.EasingFunction = $ease
+            $el.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $opAnim)
+            if ($el.RenderTransform -is [System.Windows.Media.TranslateTransform]) {
+                $yAnim = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList ([double]$slideY), ([double]0.0), $dur
+                $yAnim.EasingFunction = $ease
+                $el.RenderTransform.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $yAnim)
+            }
+        } catch {}
+    }
 
     function Set-ActiveNav($tabName) {
         $PnlOverview.Visibility = if ($tabName -eq 'overview') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $PnlCatalog.Visibility  = if ($tabName -eq 'catalog') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $PnlHandbook.Visibility = if ($tabName -eq 'handbook') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+
+        $activePanel = if ($tabName -eq 'overview') { $PnlOverview } elseif ($tabName -eq 'catalog') { $PnlCatalog } else { $PnlHandbook }
+        Invoke-PanelReveal $activePanel 10
 
         $titleMap = @{ 'overview' = 'Обзор'; 'catalog' = 'Каталог программ'; 'handbook' = 'Справочник сервисника' }
         $LblPageTitle.Text = $titleMap[$tabName]
@@ -2364,7 +2580,10 @@ try {
                 if ($s.status -eq 'paused' -and $s.target) {
                     $script:SavedSession = $s
                     $LblResumeInfo.Text = "Пауза $($s.pausedAt) · Путь: $($s.target) · Выполнено: $($s.doneCount) из $($s.totalCount) ($($s.lastTool))"
-                    $BrdResume.Visibility = [System.Windows.Visibility]::Visible
+                    if ($BrdResume.Visibility -ne [System.Windows.Visibility]::Visible) {
+                        $BrdResume.Visibility = [System.Windows.Visibility]::Visible
+                        Invoke-PanelReveal $BrdResume -8
+                    }
                     return
                 }
             } catch {}
@@ -2419,6 +2638,7 @@ try {
         }
         $dlg = New-Object System.Windows.Window
         $dlg.Title = 'Выбор USB-диска'
+        if ($Window.Icon -ne $null) { $dlg.Icon = $Window.Icon }
         $dlg.Width = 540
         $dlg.SizeToContent = 'Height'
         $dlg.WindowStartupLocation = 'CenterOwner'
@@ -2751,8 +2971,30 @@ try {
     $BtnCheckUpdate.Add_Click({ Check-GitHubUpdatesAsync $true })
     $BtnDismissUpdate.Add_Click({ $BrdUpdate.Visibility = [System.Windows.Visibility]::Collapsed })
     $BtnApplyUpdate.Add_Click({
-        if (-not $script:PendingUpdateAssetUrl) { return }
         $BtnApplyUpdate.IsEnabled = $false
+        if ($script:ExeLauncherPath -and (Test-Path $script:ExeLauncherPath)) {
+            $LblProgressTask.Text = 'Перезапускаю ServiceUSB-Builder-Pro.exe для автоматической установки обновления...'
+            try {
+                $updRoot = Join-Path $env:TEMP 'ServiceUSB-Update'
+                if (-not (Test-Path $updRoot)) { New-Item -ItemType Directory $updRoot -Force | Out-Null }
+                $cmdPath = Join-Path $updRoot 'relaunch-exe.cmd'
+                $cmdLines = @(
+                    '@echo off',
+                    'timeout /t 2 /nobreak >nul',
+                    ('start "" "' + $script:ExeLauncherPath + '"')
+                ) -join "\`r\`n"
+                [System.IO.File]::WriteAllText($cmdPath, $cmdLines, [System.Text.Encoding]::Default)
+                Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', ('"' + $cmdPath + '"')) -WindowStyle Hidden
+                $Window.Close()
+                return
+            } catch {
+                $BtnApplyUpdate.IsEnabled = $true
+                $LblProgressTask.Text = "Не удалось перезапустить лаунчер: $($_.Exception.Message)"
+                return
+            }
+        }
+
+        if (-not $script:PendingUpdateAssetUrl) { $BtnApplyUpdate.IsEnabled = $true; return }
         $LblProgressTask.Text = "Скачиваю обновление $($script:PendingUpdateTag) с GitHub..."
         try {
             $updRoot = Join-Path $env:TEMP 'ServiceUSB-Update'
@@ -2770,6 +3012,10 @@ try {
                 Expand-Archive -Path $dlPath -DestinationPath $stageDir -Force
             } else {
                 Copy-Item $dlPath (Join-Path $stageDir 'ServiceUSB-Builder.exe') -Force
+            }
+
+            if ($script:PendingUpdateSha) {
+                [System.IO.File]::WriteAllText((Join-Path $stageDir '.version'), $script:PendingUpdateSha, (New-Object System.Text.UTF8Encoding($false)))
             }
 
             $launchTarget = if ($IsExeMode -and (Test-Path (Join-Path $stageDir 'ServiceUSB-Builder.exe'))) {
@@ -2815,25 +3061,42 @@ try {
             } elseif (-not $t.IsCanceled) {
                 try {
                     $rel = $t.Result | ConvertFrom-Json
-                    $tag = [string]$rel.tag_name
-                    if (-not (Test-IsNewerVersion $tag $script:LocalAppVersion)) {
+                    $tag = ([string]$rel.tag_name).Trim()
+                    $remoteSha = ([string]$rel.name).Trim()
+                    $isNewer = $false
+                    $remoteLabel = $tag
+
+                    if ($tag -eq 'latest' -and $remoteSha) {
+                        $shortRemote = if ($remoteSha.Length -gt 7) { $remoteSha.Substring(0, 7) } else { $remoteSha }
+                        $remoteLabel = "сборка $shortRemote"
+                        $isNewer = if ($script:LocalBuildSha) { ($remoteSha -ne $script:LocalBuildSha) } else { $true }
+                    } else {
+                        $isNewer = Test-IsNewerVersion $tag $script:LocalAppVersion
+                    }
+
+                    if (-not $isNewer) {
+                        $BrdUpdate.Visibility = [System.Windows.Visibility]::Collapsed
                         if ($script:UpdateCheckManual) {
-                            $LblProgressTask.Text = "Установлена актуальная версия v$($script:LocalAppVersion) (последняя на GitHub: $tag)."
+                            $LblProgressTask.Text = "Установлена актуальная версия v$($script:LocalAppVersion) ($remoteLabel)."
                         }
                     } else {
                         $assets = @($rel.assets)
                         $picked = $assets | Where-Object { $_.name -match 'Portable.*\\.zip$' } | Select-Object -First 1
-                        if (-not $picked) { $picked = $assets | Where-Object { $_.name -match '\\.exe$' } | Select-Object -First 1 }
                         if (-not $picked) { $picked = $assets | Where-Object { $_.name -match '\\.zip$' } | Select-Object -First 1 }
+                        if (-not $picked) { $picked = $assets | Where-Object { $_.name -match '\\.exe$' } | Select-Object -First 1 }
                         if ($picked) {
                             $script:PendingUpdateAssetUrl = [string]$picked.browser_download_url
                             $script:PendingUpdateAssetName = [string]$picked.name
-                            $script:PendingUpdateTag = $tag
-                            $LblUpdateTitle.Text = "Доступна новая версия $tag (текущая: v$($script:LocalAppVersion))"
-                            $LblUpdateInfo.Text = "Пакет $($picked.name) готов к установке с сохранением вашего tools.json."
-                            $BrdUpdate.Visibility = [System.Windows.Visibility]::Visible
+                            $script:PendingUpdateTag = $remoteLabel
+                            $script:PendingUpdateSha = if ($remoteSha) { $remoteSha } else { $tag }
+                            $LblUpdateTitle.Text = "Доступно обновление GitHub ($remoteLabel)"
+                            $LblUpdateInfo.Text = "Обновление установится автоматически с сохранением вашего tools.json."
+                            if ($BrdUpdate.Visibility -ne [System.Windows.Visibility]::Visible) {
+                                $BrdUpdate.Visibility = [System.Windows.Visibility]::Visible
+                                Invoke-PanelReveal $BrdUpdate -8
+                            }
                         } elseif ($script:UpdateCheckManual) {
-                            $LblProgressTask.Text = "Найдена версия $tag на GitHub, но в релизе ещё нет файлов .zip/.exe."
+                            $LblProgressTask.Text = "Найдена $remoteLabel на GitHub, но в релизе ещё нет файлов обновления."
                         }
                     }
                 } catch {

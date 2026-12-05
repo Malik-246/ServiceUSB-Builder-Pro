@@ -19,6 +19,7 @@ var (
 var payload embed.FS
 
 func main() {
+	setAppUserModelID("ServiceUSB.Studio.PRO")
 	exe, _ := os.Executable()
 	exeDir := filepath.Dir(exe)
 	args := os.Args[1:]
@@ -51,6 +52,7 @@ func main() {
 		if ok, err := selfUpdate(cfg, exe, rel); err != nil {
 			logf(dir, "self-update: %v", err)
 		} else if ok {
+			notifyShellIconChange()
 			logf(dir, "exe updated to %s, restarting", rel.Name)
 			c := exec.Command(exe, args...)
 			c.Env = append(os.Environ(), "SUSB_UPDATED=1")
@@ -70,6 +72,9 @@ func main() {
 			os.Exit(1)
 		}
 		_ = os.WriteFile(embeddedMarkerPath, []byte(buildID), 0o644)
+		if buildID != "dev" {
+			_ = os.WriteFile(filepath.Join(dir, ".version"), []byte(buildID), 0o644)
+		}
 	}
 
 	if haveRel && cfg.autoUpdateOn() {
@@ -105,6 +110,7 @@ func main() {
 	}
 
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "SUSB_BUILD_ID="+buildID, "SUSB_EXE_PATH="+exe)
 	err := cmd.Run()
 	if logFile != nil {
 		logFile.Close()
