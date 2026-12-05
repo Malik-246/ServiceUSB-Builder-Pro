@@ -22,7 +22,7 @@ describe('catalogLogic', () => {
 
   it('filters by tier upgraded and search text', () => {
     const upgraded = filterTools(DEFAULT_TOOLS, { tier: 'upgraded' });
-    assert.equal(upgraded.length, 13);
+    assert.equal(upgraded.length, 14);
     const officeTools = filterTools(DEFAULT_TOOLS, { strategy: 'office' });
     assert.equal(officeTools.length, 2);
     const fidoTools = filterTools(DEFAULT_TOOLS, { strategy: 'fido' });

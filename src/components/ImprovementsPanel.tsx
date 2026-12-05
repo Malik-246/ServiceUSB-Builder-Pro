@@ -333,7 +333,7 @@ export function ImprovementsPanel({
               onClick={() => onNavigate('export')}
               className="font-medium text-sky-300 hover:text-white cursor-pointer"
             >
-              7 файлов в ZIP →
+              8 файлов в ZIP →
             </button>
           </div>
         </div>
@@ -386,7 +386,7 @@ export function ImprovementsPanel({
           </div>
 
           <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
-            <span>13 автоматизированных позиций</span>
+            <span>14 автоматизированных позиций</span>
             <span className="font-mono text-emerald-300">curl -C - · aria2c</span>
           </div>
         </div>

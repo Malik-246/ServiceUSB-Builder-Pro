@@ -11,7 +11,7 @@ import (
 
 // Подставляются при сборке через -ldflags -X (см. .github/workflows/build-exe.yml)
 var (
-	repo    = "" // owner/name
+	repo    = "Malik-246/ServiceUSB-Builder-Pro" // owner/name
 	buildID = "dev"
 )
 
@@ -28,11 +28,12 @@ func main() {
 		relaunchAsAdmin(exe, exeDir, args)
 		return
 	}
+
 	dir := filepath.Join(exeDir, "ServiceUSB-Builder")
 	os.MkdirAll(dir, 0o755)
-	logf(dir, "start, build=%s", buildID)
-	cfg := loadConfig(exeDir)
+	logf(dir, "start, build=%s, repo=%s", buildID, repo)
 
+	cfg := loadConfig(exeDir)
 	updateOnly := len(args) > 0 && args[0] == "--update-only"
 
 	// Одна проверка релиза latest на всё: сначала обновляем exe, затем скрипты.
@@ -59,12 +60,18 @@ func main() {
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "ServiceUSB-GUI.ps1")); err != nil {
+	// Распаковываем встроенный набор, если его ещё нет или изменился buildID самого exe.
+	embeddedMarkerPath := filepath.Join(dir, ".embedded_build")
+	prevEmbedded, _ := os.ReadFile(embeddedMarkerPath)
+	_, guiErr := os.Stat(filepath.Join(dir, "ServiceUSB-GUI.ps1"))
+	if guiErr != nil || (buildID != "dev" && strings.TrimSpace(string(prevEmbedded)) != buildID) {
 		if err := extractEmbedded(dir); err != nil {
 			message("ServiceUSB Builder PRO", "Не удалось распаковать файлы в\n"+dir+"\n\n"+err.Error())
 			os.Exit(1)
 		}
+		_ = os.WriteFile(embeddedMarkerPath, []byte(buildID), 0o644)
 	}
+
 	if haveRel && cfg.autoUpdateOn() {
 		if n, err := updateFiles(cfg, dir, rel); err != nil {
 			logf(dir, "update: %v", err)
@@ -72,6 +79,7 @@ func main() {
 			logf(dir, "files updated to %s (%d files)", rel.Name, n)
 		}
 	}
+
 	if updateOnly {
 		return
 	}
@@ -79,6 +87,7 @@ func main() {
 	ps := findPowerShell()
 	var cmd *exec.Cmd
 	var logFile *os.File
+
 	switch {
 	case len(args) > 0 && args[0] == "--console":
 		cmd = exec.Command(ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "Build-ServiceUSB.ps1"))
@@ -94,15 +103,16 @@ func main() {
 			cmd.Stdout, cmd.Stderr = f, f
 		}
 	}
+
 	cmd.Dir = dir
 	err := cmd.Run()
 	if logFile != nil {
 		logFile.Close()
 	}
+
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			logf(dir, "gui exit code %d", ee.ExitCode())
-			// код 1 скрипт уже сопроводил своим сообщением; остальные — смотрим gui.log
 			tail := ""
 			if b, e := os.ReadFile(filepath.Join(dir, "gui.log")); e == nil && len(b) > 0 {
 				if len(b) > 1500 {

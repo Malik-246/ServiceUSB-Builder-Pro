@@ -11,6 +11,7 @@ export interface GeneratedBundle {
   toolsJson: string;
   buildPs1: string;
   guiPs1: string;
+  buildExePs1: string;
   startBat: string;
   startGuiBat: string;
   readmeTxt: string;
@@ -75,6 +76,11 @@ export function generateToolsJson(
       webhook_url: notifications.webhookUrl,
       notify_on_error: notifications.notifyOnError,
     },
+    updates: {
+      app_version: buildOptions.appVersion || '2.1.0',
+      github_repo: (buildOptions.githubUpdateRepo || '').trim(),
+      auto_check: buildOptions.autoCheckUpdates ?? true,
+    },
     tools: tools.map((t) => {
       const entry: Record<string, unknown> = {
         name: t.name,
@@ -129,9 +135,9 @@ export function generateBuildPs1(
 param(
     [ValidateSet('1','2','3','4','')]
     [string]$Mode = '',
+    [int]$DiskNumber = -1,
     [string]$TargetDrive = '',
     [string]$TargetPath = '',
-    [int]$DiskNumber = -1,
     [switch]$Gpt,
     [switch]$NoPrompt,
     [switch]$Resume
@@ -140,13 +146,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference    = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::InputEncoding  = [System.Text.Encoding]::UTF8 } catch {}
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 try { [Console]::Title = 'ServiceUSB Builder PRO v2.1' } catch {}
 
 $Here          = Split-Path -Parent $MyInvocation.MyCommand.Path
 $UA            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0 Safari/537.36'
 $HasCurl       = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)
 $HasWinget     = [bool](Get-Command winget.exe -ErrorAction SilentlyContinue)
+$IsGuiChild    = ($env:SUSB_GUI -eq '1')
 $Stopwatch     = [System.Diagnostics.Stopwatch]::StartNew()
 $HerePauseFlag = Join-Path $Here 'pause.flag'
 $HereSession   = Join-Path $Here 'last-session.json'
@@ -350,7 +359,7 @@ function Invoke-ProcessWithPause($exePath, $argArray) {
     }
     $psi.Arguments = ($escapedArgs -join ' ')
     $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $false
+    $psi.CreateNoWindow = $IsGuiChild
     $proc = [System.Diagnostics.Process]::Start($psi)
     while (-not $proc.HasExited) {
         if (Test-PauseRequested) {
@@ -361,6 +370,51 @@ function Invoke-ProcessWithPause($exePath, $argArray) {
         Start-Sleep -Milliseconds 250
     }
     return $proc.ExitCode
+}
+
+function Ensure-7Zip {
+    $cmd7z = Get-Command '7z.exe' -ErrorAction SilentlyContinue
+    if ($cmd7z) { return $cmd7z.Source }
+    foreach ($p in @(
+        (Join-Path $env:ProgramFiles '7-Zip\\7z.exe'),
+        (Join-Path \${env:ProgramFiles(x86)} '7-Zip\\7z.exe'),
+        (Join-Path $env:TEMP 'ServiceUSB-7zip\\7z.exe')
+    )) {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    $sevenDir = Join-Path $env:TEMP 'ServiceUSB-7zip'
+    New-Item -ItemType Directory $sevenDir -Force | Out-Null
+    $a = Get-GithubAsset 'ip7z/7zip' '^7z\\d+-x64\\.exe$'
+    $inst = Join-Path $sevenDir $a.File
+    if (-not (Test-Path $inst)) { Get-WebFile $a.Url $inst }
+    Start-Process -FilePath $inst -ArgumentList @('/S', "/D=$sevenDir") -Wait -WindowStyle Hidden | Out-Null
+    $exe = Join-Path $sevenDir '7z.exe'
+    if (-not (Test-Path $exe)) { throw '7z.exe не найден после установки 7-Zip' }
+    return $exe
+}
+
+function Expand-AnyArchive($archivePath, $destDir) {
+    if (Test-Path $destDir) { Remove-Item $destDir -Recurse -Force }
+    New-Item -ItemType Directory $destDir -Force | Out-Null
+    if ($archivePath -match '\\.zip$') {
+        try {
+            Expand-Archive -Path $archivePath -DestinationPath $destDir -Force
+            return
+        } catch {}
+    }
+    try {
+        $sz = Ensure-7Zip
+        $code = Invoke-ProcessWithPause $sz @('x', "-o$destDir", '-y', $archivePath)
+        if ($code -eq 0) { return }
+        throw "7z код $code"
+    } catch {
+        if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') { throw '__PAUSE_REQUESTED__' }
+        if (Get-Command 'tar.exe' -ErrorAction SilentlyContinue) {
+            $tCode = Invoke-ProcessWithPause 'tar.exe' @('-xf', $archivePath, '-C', $destDir)
+            if ($tCode -eq 0) { return }
+        }
+        throw "Не удалось распаковать архив $($archivePath): $($_.Exception.Message)"
+    }
 }
 
 function Ensure-Aria2 {
@@ -385,19 +439,21 @@ function Ensure-Fido {
     return $fidoPath
 }
 
-function Get-WebFile($url, $outFile) {
+function Get-WebFile($url, $outFile, $referer = '') {
     $tmp = "$outFile.part"
     $lastErr = ''
+    $sendReferer = (-not [string]::IsNullOrWhiteSpace($referer)) -and ($url -notmatch 'sourceforge\\.net')
     foreach ($agent in @('Wget/1.21.4', $UA)) {
         for ($attempt = 1; $attempt -le $RetryLimit; $attempt++) {
             if (Test-PauseRequested) { throw '__PAUSE_REQUESTED__' }
             try {
                 if ($HasCurl) {
                     $curlArgs = @('-L', '--fail', '--retry', '3', '--retry-delay', '3', '--connect-timeout', '30', '-A', $agent)
+                    if ($IsGuiChild) { $curlArgs += '-sS' }
+                    if ($sendReferer) { $curlArgs += @('-e', $referer) }
                     if ($ResumeCurl -and (Test-Path $tmp)) {
                         $curlArgs += @('-C', '-')
                     }
-                    if ($env:SUSB_GUI -eq '1') { $curlArgs += @('-sS') }
                     $curlArgs += @('-o', $tmp, $url)
                     $code = Invoke-ProcessWithPause 'curl.exe' $curlArgs
                     if ($code -ne 0) {
@@ -408,7 +464,9 @@ function Get-WebFile($url, $outFile) {
                     }
                 } else {
                     if (Test-Path $tmp) { Remove-Item $tmp -Force }
-                    Invoke-WebRequest -Uri $url -OutFile $tmp -UserAgent $agent -UseBasicParsing
+                    $hdrs = @{}
+                    if ($sendReferer) { $hdrs['Referer'] = $referer }
+                    Invoke-WebRequest -Uri $url -OutFile $tmp -UserAgent $agent -Headers $hdrs -UseBasicParsing
                 }
                 if ((Get-Item $tmp).Length -lt 10KB) { throw 'файл слишком маленький (< 10 КБ)' }
                 if (Test-IsHtml $tmp) { throw 'вместо бинарного файла получена HTML-страница' }
@@ -434,60 +492,200 @@ function Get-GithubAsset($repo, $pattern) {
 
 function Get-ScrapedLink($page, $pattern, $base) {
     $cookieFile = Join-Path $env:TEMP 'ServiceUSB-cookies.txt'
-    if ($HasCurl) {
-        $html = (& curl.exe -sL -A $UA -c $cookieFile -b $cookieFile $page) -join "\`n"
-    } else {
-        $html = (Invoke-WebRequest -Uri $page -UserAgent $UA -UseBasicParsing).Content
+    $found = @()
+    foreach ($agent in @($UA, 'Wget/1.21.4')) {
+        if ($HasCurl) {
+            $html = (& curl.exe -sL -A $agent -c $cookieFile -b $cookieFile $page) -join "\`n"
+        } else {
+            $html = (Invoke-WebRequest -Uri $page -UserAgent $agent -UseBasicParsing).Content
+        }
+        $found = @([regex]::Matches($html, $pattern) | ForEach-Object { $_.Value } | Select-Object -Unique)
+        if ($found.Count -gt 0) { break }
     }
-    $found = @([regex]::Matches($html, $pattern) | ForEach-Object { $_.Value } | Select-Object -Unique)
     if ($found.Count -eq 0) { throw 'ссылка не найдена (возможна CAPTCHA или редизайн сайта)' }
     $link = $found | Sort-Object { [regex]::Replace($_, '\\d+', { param($x) $x.Value.PadLeft(8, '0') }) } -Descending | Select-Object -First 1
+    $link = $link -replace '&amp;', '&'
     if ($link -notmatch '^https?://') {
         $baseUri = if ($base) { $base } else { $page }
         $link = $baseUri.TrimEnd('/') + '/' + $link.TrimStart('/')
     }
-    $file = [IO.Path]::GetFileName(($link -split '\\?')[0])
+    if ($link -match '(https?://download\\.aida64\\.com/aida64extreme\\d+)\\.exe$' -and $HasCurl) {
+        $zipCandidate = $Matches[1] + '.zip'
+        & curl.exe -sIfL -A 'Wget/1.21.4' $zipCandidate *> $null
+        if ($LASTEXITCODE -eq 0) { $link = $zipCandidate }
+    }
+    $cleanLink = ($link -replace '/download(\\?.*)?$', '')
+    $file = [IO.Path]::GetFileName(($cleanLink -split '\\?')[0])
     if (-not $file) { $file = 'download.bin' }
     return @{ Url = $link; File = $file; Version = $file }
 }
 
 function Get-FidoWindowsUrl($winVer, $lang) {
     $fido = Ensure-Fido
-    $rawUrl = (& powershell -NoProfile -ExecutionPolicy Bypass -File "$fido" -Win $winVer -Rel Latest -Lang $lang -Arch x64 -GetUrl 2>$null | Select-Object -Last 1)
-    $url = if ($rawUrl) { "$rawUrl".Trim() } else { '' }
-    if (-not ($url -match '^https?://')) { throw "Fido не смог получить ссылку на Windows $winVer" }
+    $rawLines = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$fido" -Win $winVer -Rel Latest -Lang $lang -Arch x64 -GetUrl 2>&1)
+    $url = ($rawLines | ForEach-Object { "$_" } | Where-Object { $_ -match '^https?://' } | Select-Object -Last 1)
+    if ($url) { $url = $url.Trim() } else { $url = '' }
+    if (-not ($url -match '^https?://')) {
+        $hint = ($rawLines | ForEach-Object { "$_" } | Select-Object -Last 2) -join ' '
+        throw "Fido не смог получить ссылку на Windows $winVer ($hint)"
+    }
     $file = [IO.Path]::GetFileName(($url -split '\\?')[0])
+    if (-not $file -or ($file -notmatch '\\.iso$')) { $file = "Win$winVer-x64-$lang.iso" }
     return @{ Url = $url; File = $file; Version = "Fido-$winVer-$file" }
 }
 
-function Invoke-WingetTool($wingetId, $destDir) {
-    if (-not $HasWinget) { throw 'winget.exe не установлен в системе' }
-    $stage = Join-Path $env:TEMP ("ServiceUSB-wg-" + ($wingetId -replace '[^a-zA-Z0-9]', '_'))
-    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-    New-Item -ItemType Directory $stage -Force | Out-Null
-    & winget.exe download --id $wingetId -d $stage --accept-package-agreements --accept-source-agreements --silent | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "winget код $LASTEXITCODE для $wingetId" }
-    $pkg = Get-ChildItem $stage -Recurse -File | Where-Object { $_.Extension -match '\\.(exe|msi|zip|msix)$' } | Select-Object -First 1
-    if (-not $pkg) { throw "winget не сохранил файл для $wingetId" }
-    New-Item -ItemType Directory $destDir -Force | Out-Null
-    Copy-Item $pkg.FullName (Join-Path $destDir $pkg.Name) -Force
-    Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
-    return $pkg.Name
+function Resolve-MajorGeeksUrl($mgDetailsPage) {
+    $pageHtml = if ($HasCurl) { (& curl.exe -sL -A $UA $mgDetailsPage) -join "\`n" } else { (Invoke-WebRequest -Uri $mgDetailsPage -UserAgent $UA -UseBasicParsing).Content }
+    $mir = [regex]::Match($pageHtml, 'mg/getmirror/[^"''\\s<>]+')
+    if (-not $mir.Success) { throw "не найдена ссылка зеркала MajorGeeks на $mgDetailsPage" }
+    $mirrorPageUrl = 'https://www.majorgeeks.com/' + $mir.Value.TrimStart('/')
+    $mirHtml = if ($HasCurl) { (& curl.exe -sL -A $UA -e $mgDetailsPage $mirrorPageUrl) -join "\`n" } else { (Invoke-WebRequest -Uri $mirrorPageUrl -UserAgent $UA -Headers @{ Referer = $mgDetailsPage } -UseBasicParsing).Content }
+    $dlMatch = [regex]::Match($mirHtml, 'https?://files\\d+\\.majorgeeks\\.com/[^"''<>\\r\\n]+?\\.(?:exe|zip|rar|7z|iso)')
+    if (-not $dlMatch.Success) { throw "не найдена прямая файловая ссылка на $mirrorPageUrl" }
+    $rawUrl = $dlMatch.Value.Trim()
+    $fname = [IO.Path]::GetFileName(($rawUrl -split '\\?')[0])
+    return @{ Url = ($rawUrl -replace ' ', '%20'); Referer = $mirrorPageUrl; File = $fname }
 }
 
-function Invoke-Aria2Download($queryOrPage, $destDir, $toolName) {
-    $aria2 = Ensure-Aria2
-    $html = (Invoke-WebRequest -Uri $queryOrPage -UserAgent $UA -UseBasicParsing).Content
-    $magnet = ([regex]::Match($html, 'magnet:\\?xt=urn:btih:[a-zA-Z0-9]+[^"''\\s<]*')).Value
-    if (-not $magnet) {
-        $torrentUrl = ([regex]::Match($html, 'https?://[^"''\\s>]+\\.torrent')).Value
-        if (-not $torrentUrl) { throw "magnet/torrent не найден на $queryOrPage" }
-        $magnet = $torrentUrl
-    }
+function Resolve-WingetPkgUrl($wingetId) {
+    $parts = $wingetId -split '\\.'
+    $relPath = 'manifests/' + $parts[0].Substring(0, 1).ToLower() + '/' + ($parts -join '/')
+    $hdrs = @{ 'User-Agent' = 'ServiceUSB-Builder-Pro' }
+    $versRaw = Invoke-RestMethod "https://api.github.com/repos/microsoft/winget-pkgs/contents/$relPath" -Headers $hdrs
+    $verDirs = @($versRaw | Where-Object { $_.type -eq 'dir' -and $_.name -match '^\\d' })
+    if ($verDirs.Count -eq 0) { throw "в winget-pkgs нет версий для $wingetId" }
+    $latestVer = $verDirs | Sort-Object { [regex]::Replace($_.name, '\\d+', { param($m) $m.Value.PadLeft(8, '0') }) } -Descending | Select-Object -First 1
+    $filesRaw = Invoke-RestMethod "https://api.github.com/repos/microsoft/winget-pkgs/contents/$relPath/$($latestVer.name)" -Headers $hdrs
+    $instFile = $filesRaw | Where-Object { $_.name -match '\\.installer\\.yaml$' } | Select-Object -First 1
+    if (-not $instFile) { $instFile = $filesRaw | Where-Object { $_.name -match '\\.yaml$' } | Select-Object -First 1 }
+    if (-not $instFile) { throw "не найден installer.yaml для $wingetId" }
+    $yaml = Invoke-RestMethod $instFile.download_url -Headers $hdrs
+    $urls = @([regex]::Matches($yaml, '(?m)^\\s*InstallerUrl:\\s*(\\S+)') | ForEach-Object { $_.Groups[1].Value.Trim("'\\"') } | Select-Object -Unique)
+    if ($urls.Count -eq 0) { throw "в манифесте $wingetId нет InstallerUrl" }
+    $picked = $urls | Where-Object { $_ -match '(64|x64|win64)' -and $_ -match '\\.zip$' } | Select-Object -First 1
+    if (-not $picked) { $picked = $urls | Where-Object { $_ -match '(64|x64|win64)' } | Select-Object -First 1 }
+    if (-not $picked) { $picked = $urls | Select-Object -First 1 }
+    $fname = [IO.Path]::GetFileName(($picked -split '\\?')[0])
+    $fname = [Uri]::UnescapeDataString($fname)
+    if (-not $fname) { $fname = "$wingetId.exe" }
+    return @{ Url = $picked; File = $fname; Version = $latestVer.name }
+}
+
+$script:MajorGeeksMirrorMap = @{
+    'TechPowerUp.GPU-Z'                  = 'https://www.majorgeeks.com/files/details/gpu_z.html'
+    'Wagnardsoft.DisplayDriverUninstaller' = 'https://www.majorgeeks.com/files/details/display_driver_uninstaller.html'
+}
+
+function Invoke-WingetTool($wingetId, $destDir, $refererPage = '', $wantExtract = $false) {
     New-Item -ItemType Directory $destDir -Force | Out-Null
-    $aArgs = @("--dir=$destDir", '--seed-time=0', '--max-connection-per-server=4', '--split=4', '--continue=true', '--console-log-level=warn', $magnet)
-    $code = Invoke-ProcessWithPause $aria2 $aArgs
-    if ($code -ne 0) { throw "aria2c завершился с кодом $code ($toolName)" }
+    $savedPath = $null
+    $savedName = ''
+    if ($HasWinget) {
+        try {
+            $stage = Join-Path $env:TEMP ("ServiceUSB-wg-" + ($wingetId -replace '[^a-zA-Z0-9]', '_'))
+            if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+            New-Item -ItemType Directory $stage -Force | Out-Null
+            & winget.exe download --id $wingetId -d $stage --accept-package-agreements --accept-source-agreements --silent *> $null
+            if ($LASTEXITCODE -eq 0) {
+                $pkg = Get-ChildItem $stage -Recurse -File | Where-Object { $_.Extension -match '\\.(exe|msi|zip|7z|msix)$' } | Select-Object -First 1
+                if ($pkg) {
+                    $savedName = $pkg.Name
+                    $savedPath = Join-Path $destDir $pkg.Name
+                    Copy-Item $pkg.FullName $savedPath -Force
+                }
+            }
+            Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+        } catch {}
+    }
+
+    if (-not $savedPath) {
+        $downloadedDirect = $false
+        try {
+            Say "  winget недоступен — беру URL из winget-pkgs ($wingetId)..." 'DarkCyan'
+            $pkgInfo = Resolve-WingetPkgUrl $wingetId
+            $savedName = $pkgInfo.File
+            $dlTemp = if ($savedName -match '\\.(zip|7z|rar)$' -and ($wantExtract -or $savedName -match '\\.zip$')) {
+                Join-Path $env:TEMP $savedName
+            } else {
+                Join-Path $destDir $savedName
+            }
+            Get-WebFile $pkgInfo.Url $dlTemp $refererPage
+            $savedPath = $dlTemp
+            $downloadedDirect = $true
+        } catch {
+            if ($script:MajorGeeksMirrorMap.ContainsKey($wingetId)) {
+                Say "  winget-pkgs не отдал файл ($($_.Exception.Message)) — качаю с зеркала MajorGeeks..." 'Yellow'
+                $mg = Resolve-MajorGeeksUrl $script:MajorGeeksMirrorMap[$wingetId]
+                $savedName = $mg.File
+                $dlTemp = Join-Path $destDir $savedName
+                Get-WebFile $mg.Url $dlTemp $mg.Referer
+                $savedPath = $dlTemp
+                $downloadedDirect = $true
+            }
+            if (-not $downloadedDirect) { throw }
+        }
+    }
+
+    if (($wantExtract -or $savedPath -match '\\.(zip|7z)$') -and $savedPath -match '\\.(zip|7z|rar)$') {
+        $subName = [IO.Path]::GetFileNameWithoutExtension($savedName)
+        $exDir = Join-Path $destDir $subName
+        Expand-AnyArchive $savedPath $exDir
+        if ($savedPath.StartsWith($env:TEMP)) { Remove-Item $savedPath -Force -ErrorAction SilentlyContinue }
+        return "$subName (распаковано)"
+    }
+    return $savedName
+}
+
+function Invoke-Aria2Download($queryOrPage, $destDir, $toolName, $pickPattern = '*.iso') {
+    $magnet = ''
+    try {
+        $html = if ($HasCurl) { (& curl.exe -sL -A $UA $queryOrPage) -join "\`n" } else { (Invoke-WebRequest -Uri $queryOrPage -UserAgent $UA -UseBasicParsing).Content }
+        $magnet = ([regex]::Match($html, 'magnet:\\?xt=urn:btih:[a-zA-Z0-9]+[^"''\\s<]*')).Value
+        if (-not $magnet) {
+            $magnet = ([regex]::Match($html, 'https?://[^"''\\s>]+\\.torrent')).Value
+        }
+    } catch {}
+
+    New-Item -ItemType Directory $destDir -Force | Out-Null
+
+    if ($magnet) {
+        $aria2 = Ensure-Aria2
+        $aArgs = @("--dir=$destDir", '--seed-time=0', '--max-connection-per-server=4', '--split=4', '--continue=true', '--console-log-level=warn', $magnet)
+        $code = Invoke-ProcessWithPause $aria2 $aArgs
+        if ($code -ne 0) { throw "aria2c завершился с кодом $code ($toolName)" }
+    } elseif ($queryOrPage -match 'sergeistrelec' -or $toolName -match 'Strelec') {
+        Say '  Magnet не найден — получаю прямую HTTPS-ссылку MajorGeeks для Sergei Strelec...' 'Yellow'
+        $mg = Resolve-MajorGeeksUrl 'https://www.majorgeeks.com/files/details/sergei_strelecs_winpe_64_bit.html'
+        $archOut = Join-Path $env:TEMP $mg.File
+        Say "  Скачиваю $($mg.File) (докачка -C -)..." 'DarkGray'
+        Get-WebFile $mg.Url $archOut $mg.Referer
+        if ($mg.File -match '\\.iso$') {
+            Move-Item $archOut (Join-Path $destDir $mg.File) -Force
+            return
+        }
+        $exDir = Join-Path $env:TEMP 'ServiceUSB-Strelec-extract'
+        Say '  Распаковываю ISO из архива Sergei Strelec через 7-Zip...' 'Cyan'
+        Expand-AnyArchive $archOut $exDir
+        $isos = @(Get-ChildItem $exDir -Recurse -File -Filter $pickPattern)
+        if ($isos.Count -eq 0) { $isos = @(Get-ChildItem $exDir -Recurse -File -Filter '*.iso') }
+        if ($isos.Count -eq 0) { throw 'ISO файл не найден внутри архива Strelec' }
+        foreach ($iso in $isos) { Copy-Item $iso.FullName $destDir -Force }
+        Remove-Item $exDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $archOut -Force -ErrorAction SilentlyContinue
+        return
+    } else {
+        throw "magnet/torrent не найден на $queryOrPage"
+    }
+
+    $archives = @(Get-ChildItem $destDir -Recurse -File | Where-Object { $_.Extension -match '\\.(rar|7z|zip)$' })
+    if ($archives.Count -gt 0 -and @(Get-ChildItem $destDir -Recurse -File -Filter '*.iso').Count -eq 0) {
+        $exDir = Join-Path $env:TEMP 'ServiceUSB-aria2-extract'
+        foreach ($arc in $archives) {
+            Expand-AnyArchive $arc.FullName $exDir
+            Get-ChildItem $exDir -Recurse -File -Filter '*.iso' | ForEach-Object { Copy-Item $_.FullName $destDir -Force }
+            Remove-Item $exDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Write-Utf8NoBom($path, $text) {
@@ -757,20 +955,23 @@ foreach ($t in $tools) {
 
     try {
         if ($t.type -eq 'winget') {
-            $wgFile = Invoke-WingetTool $t.winget_id $dest
+            $refPg = if ($t.page) { [string]$t.page } else { '' }
+            $wgFile = Invoke-WingetTool $t.winget_id $dest $refPg ([bool]$t.extract)
+            if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
             $state[$t.name] = "winget:$wgFile"
             $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
-            Say "  готово через winget ($wgFile)" 'Green'
+            Say "  готово ($wgFile)" 'Green'
             $ok += $t.name
             continue
         }
 
         if ($t.type -eq 'aria2') {
             if ($UseAria2) {
-                Invoke-Aria2Download $t.page $dest $t.name
+                $pickPat = if ($t.pick) { [string]$t.pick } else { '*.iso' }
+                Invoke-Aria2Download $t.page $dest $t.name $pickPat
                 $state[$t.name] = "aria2:$(Get-Date -Format 'yyyy-MM-dd')"
                 $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
-                Say '  готово через aria2c' 'Green'
+                Say '  готово' 'Green'
                 $ok += $t.name
             } else {
                 $manual += $t
@@ -782,7 +983,7 @@ foreach ($t in $tools) {
         if ($t.type -eq 'office') {
             $pidVal = if ($t.office_product_id) { $t.office_product_id } else { 'ProPlus2024Volume' }
             $chVal  = if ($t.office_channel)    { $t.office_channel }    else { 'PerpetualVL2024' }
-            $officeMarker = "office:$($pidVal):$($chVal)"
+            $officeMarker = "office:$($pidVal):$chVal"
             $hasData = Test-Path (Join-Path $dest 'Office\\Data')
             if ($hasData -and ($state[$t.name] -eq $officeMarker) -and -not $t.always) {
                 Say "  офлайн-пакет уже скачан ($officeMarker)" 'DarkGreen'
@@ -812,9 +1013,9 @@ foreach ($t in $tools) {
         }
 
         $marker = $state[$t.name]
-        $isZip  = $t.extract -and ($info.File -match '\\.zip$')
-        $present = if ($isZip -and $t.pick) { @(Get-ChildItem $dest -Filter $t.pick -File -ErrorAction SilentlyContinue).Count -gt 0 }
-                   elseif ($isZip) { Test-Path (Join-Path $dest $t.name) }
+        $isArchive = $t.extract -and ($info.File -match '\\.(zip|7z|rar)$')
+        $present = if ($isArchive -and $t.pick) { @(Get-ChildItem $dest -Filter $t.pick -File -ErrorAction SilentlyContinue).Count -gt 0 }
+                   elseif ($isArchive) { Test-Path (Join-Path $dest $t.name) }
                    else { Test-Path (Join-Path $dest $info.File) }
 
         $today = Get-Date -Format 'yyyy-MM-dd'
@@ -830,14 +1031,14 @@ foreach ($t in $tools) {
         }
 
         New-Item -ItemType Directory $dest -Force | Out-Null
-        $dl = if ($isZip) { Join-Path $work $info.File } else { Join-Path $dest $info.File }
+        $dl = if ($isArchive) { Join-Path $work $info.File } else { Join-Path $dest $info.File }
+        $refPage = if ($t.page) { [string]$t.page } else { '' }
         Say "  $($info.Url)" 'DarkGray'
-        Get-WebFile $info.Url $dl
+        Get-WebFile $info.Url $dl $refPage
 
-        if ($isZip) {
+        if ($isArchive) {
             $ex = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($info.File))
-            if (Test-Path $ex) { Remove-Item $ex -Recurse -Force }
-            Expand-Archive $dl $ex -Force
+            Expand-AnyArchive $dl $ex
             if ($t.pick) {
                 Get-ChildItem $ex -Recurse -File -Filter $t.pick | ForEach-Object { Copy-Item $_.FullName $dest -Force }
             } else {
@@ -846,7 +1047,8 @@ foreach ($t in $tools) {
                 New-Item -ItemType Directory $sub -Force | Out-Null
                 Copy-Item (Join-Path $ex '*') $sub -Recurse -Force
             }
-            Remove-Item $ex -Recurse -Force; Remove-Item $dl -Force
+            Remove-Item $ex -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item $dl -Force -ErrorAction SilentlyContinue
         }
 
         if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
@@ -859,6 +1061,18 @@ foreach ($t in $tools) {
             $script:PauseRequested = $true
             Say "  [ПАУЗА] Недокачанный файл сохранён (.part/.aria2) для продолжения позже." 'Yellow'
             break
+        }
+        if ($t.winget_id -and $t.type -ne 'winget') {
+            try {
+                Say "  основной источник не ответил ($($_.Exception.Message)) — пробую резерв winget ($($t.winget_id))..." 'Yellow'
+                $refPg = if ($t.page) { [string]$t.page } else { '' }
+                $fbFile = Invoke-WingetTool $t.winget_id $dest $refPg ([bool]$t.extract)
+                $state[$t.name] = "winget:$fbFile"
+                $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
+                Say "  готово через резервный winget ($fbFile)" 'Green'
+                $ok += $t.name
+                continue
+            } catch {}
         }
         Say "  не скачалось: $($_.Exception.Message)" 'Red'
         $failed += $t
@@ -1048,14 +1262,34 @@ export function generateGuiPs1(buildOptions: BuildOptions): string {
   const selectedIndex = modeIndexMap[buildOptions.mode] ?? 1;
   const defaultLocalFolder = escapePsSingle(buildOptions.localFolderPath || 'C:\\ServiceUSB');
   const defaultTarget = buildOptions.mode === '4' ? defaultLocalFolder : 'D:';
+  const appVersion = escapePsSingle(buildOptions.appVersion || '2.1.0');
+  const defaultGithubRepo = escapePsSingle((buildOptions.githubUpdateRepo || '').trim());
 
   return toWindowsPs1(`# =====================================================================
 #  ServiceUSB Studio PRO — Windows GUI (WPF Bento Cockpit + Mica Aurora)
-#  Запускать через Start-GUI.bat
+#  Запускать через Start-GUI.bat или скомпилированный ServiceUSB-Builder.exe
 # =====================================================================
 
 $ErrorActionPreference = 'Stop'
-$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$CurrentExePath = ''
+try { $CurrentExePath = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName } catch {}
+$IsExeMode = ($CurrentExePath -match '\\.exe$') -and (-not ($CurrentExePath -match '(powershell|pwsh)\\.exe$'))
+
+$Here = if ($PSScriptRoot) {
+    $PSScriptRoot
+} elseif ($MyInvocation.MyCommand.Path) {
+    Split-Path -Parent $MyInvocation.MyCommand.Path
+} elseif ($IsExeMode -and $CurrentExePath) {
+    Split-Path -Parent $CurrentExePath
+} else {
+    [System.AppDomain]::CurrentDomain.BaseDirectory.TrimEnd('\\')
+}
+if ([string]::IsNullOrWhiteSpace($Here)) {
+    $Here = (Get-Location).Path
+}
+
 Get-ChildItem $Here -Recurse -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
 
 Add-Type -TypeDefinition @"
@@ -1081,6 +1315,7 @@ try {
     $ScriptPath    = Join-Path $Here 'Build-ServiceUSB.ps1'
     $SessionPath   = Join-Path $Here 'last-session.json'
     $StatusPath    = Join-Path $Here 'live-status.json'
+    $BuildLogPath  = Join-Path $Here 'build.log'
     $PauseFlagPath = Join-Path $Here 'pause.flag'
     $HandbookPath  = Join-Path $Here 'Справочник сервисника.html'
 
@@ -1498,26 +1733,42 @@ try {
                         <TextBlock x:Name="LblPageTitle" Text="Обзор" FontSize="16" FontWeight="Bold" Foreground="#38BDF8"/>
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Background="#90101D38" BorderBrush="#2D456E" BorderThickness="1" CornerRadius="14" Padding="12,5" Margin="0,0,10,0">
+                        <Border Background="#90101D38" BorderBrush="#2D456E" BorderThickness="1" CornerRadius="14" Padding="12,5" Margin="0,0,8,0">
                             <TextBlock x:Name="LblHeaderMeta" Text="42 шт. · 38.9 ГБ" FontSize="12" Foreground="#CBD5E1"/>
                         </Border>
+                        <Button x:Name="BtnCheckUpdate" Style="{StaticResource TactileBtn}" Content="Обновления v${appVersion}" Padding="12,6" FontSize="12" Margin="0,0,8,0"/>
                         <Button x:Name="BtnTestNotify" Style="{StaticResource TactileBtn}" Content="Тест сигнала" Padding="12,6" FontSize="12"/>
                     </StackPanel>
                 </DockPanel>
 
-                <!-- PAUSE / RESUME BANNER -->
-                <Border x:Name="BrdResume" Grid.Row="1" Visibility="Collapsed" Background="#CC3B1A06" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="14" Padding="14,10" Margin="0,0,0,12">
-                    <DockPanel LastChildFill="False">
-                        <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
-                            <TextBlock Text="Найдена приостановленная сборка" FontSize="13" FontWeight="Bold" Foreground="#FDE68A"/>
-                            <TextBlock x:Name="LblResumeInfo" Text="Готово к продолжению с сохранённых .part/.aria2 файлов" FontSize="12" Foreground="#FEF3C7" Margin="0,2,0,0"/>
-                        </StackPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BtnDiscardSession" Style="{StaticResource TactileBtn}" Content="Сбросить" Padding="12,6" Margin="0,0,8,0"/>
-                            <Button x:Name="BtnResumeSession" Style="{StaticResource AmberBtn}" Content="Продолжить с места паузы" Padding="14,6"/>
-                        </StackPanel>
-                    </DockPanel>
-                </Border>
+                <!-- STATUS BANNERS: GITHUB UPDATE + PAUSE / RESUME -->
+                <StackPanel Grid.Row="1">
+                    <Border x:Name="BrdUpdate" Visibility="Collapsed" Background="#CC0C2847" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="14" Padding="14,10" Margin="0,0,0,12">
+                        <DockPanel LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                                <TextBlock x:Name="LblUpdateTitle" Text="Доступна новая версия на GitHub" FontSize="13" FontWeight="Bold" Foreground="#BAE6FD"/>
+                                <TextBlock x:Name="LblUpdateInfo" Text="Обновление скачается автоматически с сохранением вашего tools.json" FontSize="12" Foreground="#E0F2FE" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnDismissUpdate" Style="{StaticResource TactileBtn}" Content="Позже" Padding="12,6" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnApplyUpdate" Style="{StaticResource PrimaryBtn}" Content="Обновить с GitHub" Padding="14,6"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <Border x:Name="BrdResume" Visibility="Collapsed" Background="#CC3B1A06" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="14" Padding="14,10" Margin="0,0,0,12">
+                        <DockPanel LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                                <TextBlock Text="Найдена приостановленная сборка" FontSize="13" FontWeight="Bold" Foreground="#FDE68A"/>
+                                <TextBlock x:Name="LblResumeInfo" Text="Готово к продолжению с сохранённых .part/.aria2 файлов" FontSize="12" Foreground="#FEF3C7" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnDiscardSession" Style="{StaticResource TactileBtn}" Content="Сбросить" Padding="12,6" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnResumeSession" Style="{StaticResource AmberBtn}" Content="Продолжить с места паузы" Padding="14,6"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                </StackPanel>
 
                 <!-- PAGE 1: BENTO COCKPIT -->
                 <Grid x:Name="PnlOverview" Grid.Row="2" Visibility="Visible">
@@ -1731,36 +1982,25 @@ try {
                             </Grid>
                         </Border>
 
-                        <!-- CARD 6: LIVE BUILD PROGRESS -->
+                        <!-- CARD 6: LIVE BUILD PROGRESS + STREAM LOG -->
                         <Border Grid.Column="2" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
-                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
                                 <DockPanel Grid.Row="0" LastChildFill="False">
                                     <TextBlock DockPanel.Dock="Left" Text="Поток сборки и докачка" FontSize="14.5" FontWeight="Bold" Foreground="#F8FAFC"/>
                                     <TextBlock x:Name="LblProgressPct" DockPanel.Dock="Right" Text="0%" FontSize="14" FontWeight="Bold" Foreground="#38BDF8"/>
                                 </DockPanel>
-                                <TextBlock Grid.Row="1" Text="Докачка curl -C -, aria2c и чекпоинт паузы" FontSize="11.5" Foreground="#94A3B8" Margin="0,2,0,12"/>
-                                <Grid Grid.Row="2">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="*"/>
-                                    </Grid.RowDefinitions>
-                                    <ProgressBar Grid.Row="0" x:Name="PrgBuild" Height="10" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,10"/>
-                                    <Border Grid.Row="1" Background="#900B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="10" Padding="10,9">
+                                <StackPanel Grid.Row="1" Margin="0,8,0,0">
+                                    <ProgressBar x:Name="PrgBuild" Height="9" Minimum="0" Maximum="100" Value="0" Background="#B8081022" Foreground="#38BDF8" BorderThickness="0" Margin="0,0,0,8"/>
+                                    <Border Background="#900B162C" BorderBrush="#283F66" BorderThickness="1" CornerRadius="10" Padding="9,7">
                                         <TextBlock x:Name="LblProgressTask" Text="Готов к запуску. При паузе все .part/.aria2 файлы сохраняются." FontSize="11.5" Foreground="#CBD5E1" TextWrapping="Wrap"/>
                                     </Border>
-                                    <TextBox Grid.Row="2" x:Name="TxtBuildLog" Margin="0,10,0,0" MinHeight="150" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
-                                </Grid>
-                                <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False">
-                                    <TextBlock DockPanel.Dock="Left" Text="Автоматизировано 13 позиций" FontSize="11" Foreground="#94A3B8"/>
-                                    <TextBlock DockPanel.Dock="Right" Text="curl -C - · aria2c" FontSize="11" Foreground="#7DD3FC"/>
-                                </DockPanel>
+                                </StackPanel>
+                                <TextBox x:Name="TxtBuildLog" Grid.Row="2" Margin="0,8,0,0" MinHeight="120" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
                             </Grid>
                         </Border>
                     </Grid>
@@ -1941,15 +2181,32 @@ try {
     $BtnPause          = $Window.FindName('BtnPause')
     $BtnRun            = $Window.FindName('BtnRun')
     $BtnTestNotify     = $Window.FindName('BtnTestNotify')
+    $BtnCheckUpdate    = $Window.FindName('BtnCheckUpdate')
+    $BrdUpdate         = $Window.FindName('BrdUpdate')
+    $LblUpdateTitle    = $Window.FindName('LblUpdateTitle')
+    $LblUpdateInfo     = $Window.FindName('LblUpdateInfo')
+    $BtnApplyUpdate    = $Window.FindName('BtnApplyUpdate')
+    $BtnDismissUpdate  = $Window.FindName('BtnDismissUpdate')
     $PrgBuild          = $Window.FindName('PrgBuild')
     $LblProgressTask   = $Window.FindName('LblProgressTask')
-    $TxtBuildLog       = $Window.FindName('TxtBuildLog')
     $LblProgressPct    = $Window.FindName('LblProgressPct')
+    $TxtBuildLog       = $Window.FindName('TxtBuildLog')
 
     $cfg = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $script:IsSyncingUi = $false
     $script:BuildProcess = $null
+    $script:OutTask = $null
+    $script:ErrTask = $null
     $script:SavedSession = $null
+    $script:LocalAppVersion = '${appVersion}'
+    if ($cfg.updates -and $cfg.updates.app_version) {
+        $script:LocalAppVersion = [string]$cfg.updates.app_version
+    }
+    $script:DefaultGithubRepo = '${defaultGithubRepo}'
+    $script:PendingUpdateAssetUrl = ''
+    $script:PendingUpdateAssetName = ''
+    $script:PendingUpdateTag = ''
+    $BtnCheckUpdate.Content = "Обновления v$($script:LocalAppVersion)"
 
     function Set-ActiveNav($tabName) {
         $PnlOverview.Visibility = if ($tabName -eq 'overview') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -2125,22 +2382,19 @@ try {
         return $false
     }
 
-    $BuildLogPath = Join-Path $Here 'build-output.log'
-
     function Add-BuildLogLine($line) {
-        if ($null -eq $line) { return }
+        if ([string]::IsNullOrEmpty($line)) { return }
         $TxtBuildLog.AppendText($line + [Environment]::NewLine)
         if ($TxtBuildLog.Text.Length -gt 80000) { $TxtBuildLog.Text = $TxtBuildLog.Text.Substring(40000) }
         $TxtBuildLog.ScrollToEnd()
         try { Add-Content -Path $BuildLogPath -Value $line -Encoding UTF8 } catch {}
     }
 
-    # Читаем вывод скрытого процесса сборки по таймеру (без потоков и событий)
     function Pump-BuildOutput {
-        if ($script:BuildProcess -eq $null) { return }
         $guard = 0
         while ($script:OutTask -ne $null -and $script:OutTask.IsCompleted -and $guard -lt 300) {
             $guard++
+            if ($script:OutTask.IsFaulted -or $script:OutTask.IsCanceled) { $script:OutTask = $null; break }
             $l = $script:OutTask.Result
             if ($null -eq $l) { $script:OutTask = $null; break }
             Add-BuildLogLine $l
@@ -2149,6 +2403,7 @@ try {
         $guard = 0
         while ($script:ErrTask -ne $null -and $script:ErrTask.IsCompleted -and $guard -lt 300) {
             $guard++
+            if ($script:ErrTask.IsFaulted -or $script:ErrTask.IsCanceled) { $script:ErrTask = $null; break }
             $l = $script:ErrTask.Result
             if ($null -eq $l) { $script:ErrTask = $null; break }
             Add-BuildLogLine ('! ' + $l)
@@ -2159,7 +2414,7 @@ try {
     function Show-UsbPicker($modeVal) {
         $disks = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $_.IsBoot })
         if ($disks.Count -eq 0) {
-            [System.Windows.MessageBox]::Show('USB-флешки не найдены. Вставьте флешку и повторите.', 'ServiceUSB Builder PRO', 'OK', 'Warning') | Out-Null
+            [System.Windows.MessageBox]::Show('USB-флешки не найдены. Вставьте флешку и повторите (или выберите режим «4 — Скачать в папку на ПК»).', 'ServiceUSB Builder PRO', 'OK', 'Warning') | Out-Null
             return $null
         }
         $dlg = New-Object System.Windows.Window
@@ -2171,7 +2426,6 @@ try {
         $dlg.ResizeMode = 'NoResize'
         $dlg.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#0B1733')
         $dlg.Foreground = [System.Windows.Media.Brushes]::White
-
         $sp = New-Object System.Windows.Controls.StackPanel
         $sp.Margin = '16'
         $lbl = New-Object System.Windows.Controls.TextBlock
@@ -2198,7 +2452,6 @@ try {
         $chk.Foreground = [System.Windows.Media.Brushes]::White
         $chk.Margin = '0,10,0,0'
         if ($modeVal -ne '1') { $chk.Visibility = 'Collapsed' }
-
         $row = New-Object System.Windows.Controls.StackPanel
         $row.Orientation = 'Horizontal'
         $row.HorizontalAlignment = 'Right'
@@ -2217,17 +2470,24 @@ try {
         $sp.Children.Add($chk) | Out-Null
         $sp.Children.Add($row) | Out-Null
         $dlg.Content = $sp
-
         $res = @{ Ok = $false; Number = -1; Gpt = $false }
+        $ctx = @{ Lst = $lst; Chk = $chk; Res = $res; Dlg = $dlg }
+        $btnOk.Tag = $ctx
+        $btnCancel.Tag = $dlg
         $btnOk.Add_Click({
-            if ($lst.SelectedItem) {
-                $res.Ok = $true
-                $res.Number = [int]$lst.SelectedItem.Tag
-                $res.Gpt = [bool]$chk.IsChecked
-                $dlg.Close()
+            param($s, $e)
+            $c = $s.Tag
+            if ($c.Lst.SelectedItem) {
+                $c.Res.Ok = $true
+                $c.Res.Number = [int]$c.Lst.SelectedItem.Tag
+                $c.Res.Gpt = [bool]$c.Chk.IsChecked
+                $c.Dlg.Close()
             }
-        }.GetNewClosure())
-        $btnCancel.Add_Click({ $dlg.Close() }.GetNewClosure())
+        })
+        $btnCancel.Add_Click({
+            param($s, $e)
+            $s.Tag.Close()
+        })
         $dlg.ShowDialog() | Out-Null
         if ($res.Ok) { return $res }
         return $null
@@ -2236,18 +2496,31 @@ try {
     function Start-BuilderProcess($modeVal, $targetVal, $isResumeRun) {
         $diskNum = -1
         $useGpt = $false
+        $cleanTarget = if ($targetVal) { $targetVal.Trim() } else { '' }
+        if ($modeVal -eq '4' -and $cleanTarget) {
+            $cleanTarget = $cleanTarget.TrimEnd('\\')
+            if ($cleanTarget -match '^[A-Za-z]:$') { $cleanTarget += '\\' }
+        }
         if (-not $isResumeRun) {
             if ($modeVal -eq '1' -or $modeVal -eq '3') {
                 $pick = Show-UsbPicker $modeVal
                 if (-not $pick) { $LblProgressTask.Text = 'Запуск отменён.'; return }
                 $diskNum = $pick.Number
                 $useGpt = $pick.Gpt
-            } elseif (-not $targetVal) {
-                $LblProgressTask.Text = 'Укажите букву флешки или папку для сохранения.'
+            } elseif ($modeVal -eq '2') {
+                $drv = $cleanTarget.TrimEnd(':').ToUpper()
+                if (-not $drv -or -not (Test-Path ($drv + ':\\'))) {
+                    $msg = "Диск '$cleanTarget' не найден. Вставьте USB-флешку с Ventoy (нажмите кнопку USB) или выберите режим «4 — Скачать в папку на ПК»."
+                    $LblProgressTask.Text = $msg
+                    Add-BuildLogLine ('! ' + $msg)
+                    [System.Windows.MessageBox]::Show($msg, 'ServiceUSB Builder PRO', 'OK', 'Warning') | Out-Null
+                    return
+                }
+            } elseif (-not $cleanTarget) {
+                $LblProgressTask.Text = 'Укажите папку для сохранения.'
                 return
             }
         }
-
         if (Test-Path $PauseFlagPath) { Remove-Item $PauseFlagPath -Force -ErrorAction SilentlyContinue }
         if (Test-Path $StatusPath) { Remove-Item $StatusPath -Force -ErrorAction SilentlyContinue }
         $cfg | ConvertTo-Json -Depth 6 | Set-Content $CfgPath -Encoding UTF8
@@ -2255,11 +2528,10 @@ try {
         $callArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ScriptPath + '"'), '-Mode', $modeVal, '-NoPrompt')
         if ($diskNum -ge 0) { $callArgs += @('-DiskNumber', [string]$diskNum) }
         if ($useGpt) { $callArgs += '-Gpt' }
-        if ($modeVal -eq '2' -and $targetVal) { $callArgs += @('-TargetDrive', ('"' + $targetVal + '"')) }
-        if ($modeVal -eq '4' -and $targetVal) { $callArgs += @('-TargetPath', ('"' + $targetVal + '"')) }
+        if ($modeVal -eq '2' -and $cleanTarget) { $callArgs += @('-TargetDrive', ('"' + $cleanTarget + '"')) }
+        if ($modeVal -eq '4' -and $cleanTarget) { $callArgs += @('-TargetPath', ('"' + $cleanTarget + '"')) }
         if ($isResumeRun) { $callArgs += '-Resume' }
 
-        # Сборка идёт скрытым процессом, а весь вывод показывается в окне этой программы
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = (Join-Path $PSHOME 'powershell.exe')
         $psi.Arguments = ($callArgs -join ' ')
@@ -2272,7 +2544,6 @@ try {
         $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
         $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
         $psi.EnvironmentVariables['SUSB_GUI'] = '1'
-
         $TxtBuildLog.Clear()
         try { Set-Content -Path $BuildLogPath -Value '' -Encoding UTF8 } catch {}
         try {
@@ -2281,6 +2552,7 @@ try {
         } catch {
             $script:BuildProcess = $null
             $LblProgressTask.Text = 'Не удалось запустить сборку: ' + $_.Exception.Message
+            Add-BuildLogLine ('! ' + $_.Exception.Message)
             return
         }
         $script:OutTask = $script:BuildProcess.StandardOutput.ReadLineAsync()
@@ -2289,7 +2561,7 @@ try {
         $BtnPause.IsEnabled = $true
         $PrgBuild.Value = 2
         $LblProgressPct.Text = '2%'
-        $LblProgressTask.Text = 'Сборка запущена. Ход выполнения - в журнале ниже. Можно нажать «Пауза» в любой момент.'
+        $LblProgressTask.Text = 'Сборка запущена. Ход загрузки — в журнале ниже. Можно нажать «Пауза» в любой момент.'
     }
 
     function Open-HandbookFile {
@@ -2426,7 +2698,150 @@ try {
         Start-BuilderProcess $selectedMode $targetVal $false
     })
 
-    function Update-StatusFromFile {
+    function Get-GithubUpdateRepo {
+        if ($cfg.updates -and $cfg.updates.github_repo) {
+            return ([string]$cfg.updates.github_repo).Trim()
+        }
+        return $script:DefaultGithubRepo
+    }
+
+    function Test-IsNewerVersion($remoteTag, $localTag) {
+        $r = ($remoteTag -replace '^[vV]', '').Trim()
+        $l = ($localTag -replace '^[vV]', '').Trim()
+        try {
+            return ([version]$r -gt [version]$l)
+        } catch {
+            return ($r -ne $l -and -not [string]::IsNullOrWhiteSpace($r))
+        }
+    }
+
+    $script:UpdateCheckTask = $null
+    $script:UpdateWebClient = $null
+    $script:UpdateCheckManual = $false
+
+    function Check-GitHubUpdatesAsync($isManual) {
+        $repo = Get-GithubUpdateRepo
+        $script:UpdateCheckManual = [bool]$isManual
+        if ($repo -notmatch '^[^/\\s]+/[^/\\s]+$') {
+            if ($isManual) {
+                $LblProgressTask.Text = 'Чтобы автообновление работало, укажите репозиторий (owner/repo) в настройках Экспорта или tools.json.'
+            }
+            return
+        }
+
+        if ($script:UpdateCheckTask -ne $null -and -not $script:UpdateCheckTask.IsCompleted) { return }
+
+        if ($isManual) {
+            $BtnCheckUpdate.IsEnabled = $false
+            $LblProgressTask.Text = "Проверяю обновления в GitHub ($repo)..."
+        }
+
+        try {
+            if ($script:UpdateWebClient -ne $null) { $script:UpdateWebClient.Dispose() }
+            $script:UpdateWebClient = New-Object System.Net.WebClient
+            $script:UpdateWebClient.Encoding = [System.Text.Encoding]::UTF8
+            $script:UpdateWebClient.Headers.Add('User-Agent', 'ServiceUSB-Studio-Updater')
+            $script:UpdateCheckTask = $script:UpdateWebClient.DownloadStringTaskAsync([Uri]"https://api.github.com/repos/$repo/releases/latest")
+        } catch {
+            $BtnCheckUpdate.IsEnabled = $true
+            if ($isManual) { $LblProgressTask.Text = "Ошибка запуска проверки обновлений: $($_.Exception.Message)" }
+        }
+    }
+
+    $BtnCheckUpdate.Add_Click({ Check-GitHubUpdatesAsync $true })
+    $BtnDismissUpdate.Add_Click({ $BrdUpdate.Visibility = [System.Windows.Visibility]::Collapsed })
+    $BtnApplyUpdate.Add_Click({
+        if (-not $script:PendingUpdateAssetUrl) { return }
+        $BtnApplyUpdate.IsEnabled = $false
+        $LblProgressTask.Text = "Скачиваю обновление $($script:PendingUpdateTag) с GitHub..."
+        try {
+            $updRoot = Join-Path $env:TEMP 'ServiceUSB-Update'
+            if (Test-Path $updRoot) { Remove-Item $updRoot -Recurse -Force -ErrorAction SilentlyContinue }
+            New-Item -ItemType Directory $updRoot -Force | Out-Null
+            $dlPath = Join-Path $updRoot $script:PendingUpdateAssetName
+
+            $dlClient = New-Object System.Net.WebClient
+            $dlClient.Headers.Add('User-Agent', 'ServiceUSB-Studio-Updater')
+            $dlClient.DownloadFile($script:PendingUpdateAssetUrl, $dlPath)
+
+            $stageDir = Join-Path $updRoot 'stage'
+            New-Item -ItemType Directory $stageDir -Force | Out-Null
+            if ($dlPath -match '\\.zip$') {
+                Expand-Archive -Path $dlPath -DestinationPath $stageDir -Force
+            } else {
+                Copy-Item $dlPath (Join-Path $stageDir 'ServiceUSB-Builder.exe') -Force
+            }
+
+            $launchTarget = if ($IsExeMode -and (Test-Path (Join-Path $stageDir 'ServiceUSB-Builder.exe'))) {
+                Join-Path $Here 'ServiceUSB-Builder.exe'
+            } elseif (Test-Path (Join-Path $stageDir 'ServiceUSB-Builder.exe')) {
+                Join-Path $Here 'ServiceUSB-Builder.exe'
+            } else {
+                Join-Path $Here 'Start-GUI.bat'
+            }
+
+            $dstDir = $Here.TrimEnd('\\')
+            if ($dstDir -match '^[A-Za-z]:$') { $dstDir += '\\.' }
+            $srcDir = $stageDir.TrimEnd('\\')
+            $cmdPath = Join-Path $updRoot 'apply-update.cmd'
+            $cmdLines = @(
+                '@echo off',
+                'timeout /t 2 /nobreak >nul',
+                ('robocopy "' + $srcDir + '" "' + $dstDir + '" /E /XF tools.json /R:3 /W:1 >nul'),
+                ('start "" "' + $launchTarget + '"')
+            ) -join "\`r\`n"
+            [System.IO.File]::WriteAllText($cmdPath, $cmdLines, [System.Text.Encoding]::Default)
+
+            Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', ('"' + $cmdPath + '"')) -WindowStyle Hidden
+            $Window.Close()
+        } catch {
+            $BtnApplyUpdate.IsEnabled = $true
+            $LblProgressTask.Text = "Не удалось установить обновление: $($_.Exception.Message)"
+        }
+    })
+
+    $Timer = New-Object System.Windows.Threading.DispatcherTimer
+    $Timer.Interval = [TimeSpan]::FromMilliseconds(600)
+    $Timer.Add_Tick({
+        if ($script:UpdateCheckTask -ne $null -and $script:UpdateCheckTask.IsCompleted) {
+            $t = $script:UpdateCheckTask
+            $script:UpdateCheckTask = $null
+            $BtnCheckUpdate.IsEnabled = $true
+            if ($t.IsFaulted) {
+                if ($script:UpdateCheckManual) {
+                    $errMsg = if ($t.Exception -and $t.Exception.InnerException) { $t.Exception.InnerException.Message } else { 'ошибка сети' }
+                    $LblProgressTask.Text = "Не удалось проверить GitHub: $errMsg"
+                }
+            } elseif (-not $t.IsCanceled) {
+                try {
+                    $rel = $t.Result | ConvertFrom-Json
+                    $tag = [string]$rel.tag_name
+                    if (-not (Test-IsNewerVersion $tag $script:LocalAppVersion)) {
+                        if ($script:UpdateCheckManual) {
+                            $LblProgressTask.Text = "Установлена актуальная версия v$($script:LocalAppVersion) (последняя на GitHub: $tag)."
+                        }
+                    } else {
+                        $assets = @($rel.assets)
+                        $picked = $assets | Where-Object { $_.name -match 'Portable.*\\.zip$' } | Select-Object -First 1
+                        if (-not $picked) { $picked = $assets | Where-Object { $_.name -match '\\.exe$' } | Select-Object -First 1 }
+                        if (-not $picked) { $picked = $assets | Where-Object { $_.name -match '\\.zip$' } | Select-Object -First 1 }
+                        if ($picked) {
+                            $script:PendingUpdateAssetUrl = [string]$picked.browser_download_url
+                            $script:PendingUpdateAssetName = [string]$picked.name
+                            $script:PendingUpdateTag = $tag
+                            $LblUpdateTitle.Text = "Доступна новая версия $tag (текущая: v$($script:LocalAppVersion))"
+                            $LblUpdateInfo.Text = "Пакет $($picked.name) готов к установке с сохранением вашего tools.json."
+                            $BrdUpdate.Visibility = [System.Windows.Visibility]::Visible
+                        } elseif ($script:UpdateCheckManual) {
+                            $LblProgressTask.Text = "Найдена версия $tag на GitHub, но в релизе ещё нет файлов .zip/.exe."
+                        }
+                    }
+                } catch {
+                    if ($script:UpdateCheckManual) { $LblProgressTask.Text = "Ошибка разбора ответа GitHub: $($_.Exception.Message)" }
+                }
+            }
+        }
+
         if (Test-Path $StatusPath) {
             try {
                 $st = Get-Content $StatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -2441,26 +2856,18 @@ try {
                 }
             } catch {}
         }
-    }
-
-    $Timer = New-Object System.Windows.Threading.DispatcherTimer
-    $Timer.Interval = [TimeSpan]::FromMilliseconds(600)
-    $Timer.Add_Tick({
-        if ($script:BuildProcess -ne $null) { Update-StatusFromFile }
 
         if ($script:BuildProcess -ne $null) {
             Pump-BuildOutput
             if ($script:BuildProcess.HasExited) {
                 for ($k = 0; $k -lt 40 -and ($script:OutTask -ne $null -or $script:ErrTask -ne $null); $k++) {
-                    if ($script:OutTask -ne $null) { [void]$script:OutTask.Wait(100) }
-                    if ($script:ErrTask -ne $null) { [void]$script:ErrTask.Wait(100) }
+                    if ($script:OutTask -ne $null) { try { [void]$script:OutTask.Wait(100) } catch {} }
+                    if ($script:ErrTask -ne $null) { try { [void]$script:ErrTask.Wait(100) } catch {} }
                     Pump-BuildOutput
                 }
                 $exitCode = $script:BuildProcess.ExitCode
                 if ($exitCode -ne 0 -and $exitCode -ne $null) {
-                    $LblProgressTask.Text = "Сборка завершилась с ошибкой (код $exitCode). Подробности - в журнале ниже."
-                } else {
-                    Update-StatusFromFile
+                    $LblProgressTask.Text = "Сборка завершилась с ошибкой (код $exitCode). Подробности — в журнале ниже."
                 }
                 $script:BuildProcess = $null
                 $script:OutTask = $null
@@ -2472,6 +2879,11 @@ try {
         }
     })
     $Timer.Start()
+
+    $autoChk = if ($cfg.updates -and $null -ne $cfg.updates.auto_check) { [bool]$cfg.updates.auto_check } else { $true }
+    if ($autoChk) {
+        Check-GitHubUpdatesAsync $false
+    }
 
     $Window.Add_Closing({
         param($s, $e)
@@ -2496,6 +2908,94 @@ try {
     }
     exit 1
 }
+`);
+}
+
+export function generateBuildExePs1(buildOptions: BuildOptions): string {
+  const appVersion = escapePsSingle(buildOptions.appVersion || '2.1.0');
+  return toWindowsPs1(`# =====================================================================
+#  Компилятор ServiceUSB-Builder.exe (через PS2EXE)
+#  Работает и локально на Windows, и автоматически в GitHub Actions
+# =====================================================================
+param(
+    [string]$Version = '${appVersion}',
+    [string]$OutputExe = 'ServiceUSB-Builder.exe'
+)
+
+$ErrorActionPreference = 'Stop'
+$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $Here) { $Here = (Get-Location).Path }
+
+Write-Host "=== Сборка ServiceUSB-Builder.exe (v$Version) ===" -ForegroundColor Cyan
+
+if (-not (Get-Module -ListAvailable -Name ps2exe)) {
+    Write-Host "Устанавливаю модуль ps2exe из PowerShell Gallery..." -ForegroundColor Yellow
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+    Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser -ErrorAction SilentlyContinue | Out-Null
+    Install-Module -Name ps2exe -Scope CurrentUser -Force -AllowClobber
+}
+Import-Module ps2exe
+
+function Encode-FileGzBase64($filePath) {
+    $bytes = [System.IO.File]::ReadAllBytes($filePath)
+    $ms = New-Object System.IO.MemoryStream
+    $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Compress)
+    $gz.Write($bytes, 0, $bytes.Length)
+    $gz.Close()
+    return [Convert]::ToBase64String($ms.ToArray())
+}
+
+$guiSrc = Join-Path $Here 'ServiceUSB-GUI.ps1'
+$buildSrc = Join-Path $Here 'Build-ServiceUSB.ps1'
+$toolsSrc = Join-Path $Here 'tools.json'
+$guideSrc = Join-Path $Here 'Справочник сервисника.html'
+
+if (-not (Test-Path $guiSrc)) { throw "Не найден ServiceUSB-GUI.ps1" }
+
+$bBuild = if (Test-Path $buildSrc) { Encode-FileGzBase64 $buildSrc } else { '' }
+$bTools = if (Test-Path $toolsSrc) { Encode-FileGzBase64 $toolsSrc } else { '' }
+$bGuide = if (Test-Path $guideSrc) { Encode-FileGzBase64 $guideSrc } else { '' }
+
+$bootstrapTemplate = @'
+# Автораспаковка недостающих файлов при первом запуске автономного EXE
+$__exeDir = [System.IO.Path]::GetDirectoryName([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+function __UnpackGzFile($b64, $destName) {
+    if ([string]::IsNullOrWhiteSpace($b64)) { return }
+    $target = Join-Path $__exeDir $destName
+    if (Test-Path $target) { return }
+    $raw = [Convert]::FromBase64String($b64)
+    $inMs = New-Object System.IO.MemoryStream(,$raw)
+    $gz = New-Object System.IO.Compression.GZipStream($inMs, [System.IO.Compression.CompressionMode]::Decompress)
+    $outFs = [System.IO.File]::Create($target)
+    $gz.CopyTo($outFs)
+    $outFs.Close(); $gz.Close(); $inMs.Close()
+}
+__UnpackGzFile '__B64_BUILD__' 'Build-ServiceUSB.ps1'
+__UnpackGzFile '__B64_TOOLS__' 'tools.json'
+__UnpackGzFile '__B64_GUIDE__' 'Справочник сервисника.html'
+
+'@
+$bootstrap = $bootstrapTemplate.Replace('__B64_BUILD__', $bBuild).Replace('__B64_TOOLS__', $bTools).Replace('__B64_GUIDE__', $bGuide)
+
+$guiBody = Get-Content $guiSrc -Raw -Encoding UTF8
+$compiledInput = Join-Path $Here '_ServiceUSB-Compiled.ps1'
+$enc = New-Object System.Text.UTF8Encoding($true)
+[System.IO.File]::WriteAllText($compiledInput, ($bootstrap + "\`r\`n" + $guiBody), $enc)
+
+$exeOut = Join-Path $Here $OutputExe
+$ver4 = if ($Version -match '^\\d+\\.\\d+\\.\\d+$') { "$Version.0" } else { '2.1.0.0' }
+
+Invoke-ps2exe -inputFile $compiledInput -outputFile $exeOut -noConsole -STA -requireAdmin -supportOS -longPaths -title 'ServiceUSB Studio PRO' -description 'ServiceUSB Studio PRO — Сборщик флешки сервисника' -version $ver4
+Remove-Item $compiledInput -Force -ErrorAction SilentlyContinue
+
+$zipOut = Join-Path $Here 'ServiceUSB-Builder-Portable.zip'
+if (Test-Path $zipOut) { Remove-Item $zipOut -Force }
+$packFiles = @($exeOut, $buildSrc, $toolsSrc, $guideSrc, (Join-Path $Here 'Start-GUI.bat'), (Join-Path $Here 'Start.bat'), (Join-Path $Here 'README.txt')) | Where-Object { Test-Path $_ }
+Compress-Archive -Path $packFiles -DestinationPath $zipOut -Force
+
+Write-Host "Готово!" -ForegroundColor Green
+Write-Host "  EXE: $exeOut" -ForegroundColor White
+Write-Host "  ZIP: $zipOut" -ForegroundColor White
 `);
 }
 
@@ -2560,15 +3060,16 @@ export function generateReadmeTxt(): string {
 3. Режим паузы и продолжения на следующий день:
    - Нажмите «Пауза» в окне GUI или клавишу [P] в консоли.
    - Программа сохранит недокачанные .part / .aria2 файлы и чекпоинт (_Builder\\session.json).
-   - После выключения и включения компьютера просто откройте Start-GUI.bat и нажмите «Продолжить с места паузы».
-4. Система уведомлений о готовности:
+   - После выключения и включения компьютера просто откройте ServiceUSB-Builder.exe / Start-GUI.bat и нажмите «Продолжить с места паузы».
+4. Сборка в EXE и автообновление с GitHub:
+   - GitHub Actions автоматически собирает ServiceUSB-Builder-Pro.exe (и при необходимости Build-EXE.ps1 для локальной сборки).
+   - Лаунчер сам обновляет и .exe, и скрипты с GitHub с сохранением вашего tools.json.
+5. Система уведомлений о готовности:
    - Системный Windows Toast, звук / голосовое оповещение, Telegram-бот, ntfy.sh или Webhook.
-5. Готовая графическая оболочка для Windows (Start-GUI.bat -> ServiceUSB-GUI.ps1).
 
 КАК ЗАПУСТИТЬ:
-1. Распакуй весь ZIP-архив в любую папку (например C:\\ServiceUSB-Builder).
-2. Запусти Start-GUI.bat (откроется графическое окно без лишней консоли) или Start.bat.
-3. Подтверди права администратора (UAC), выбери режим и нажми «Запустить сборку».
+1. Запусти готовый ServiceUSB-Builder-Pro.exe (из GitHub Releases) или распакуй ZIP и запусти Start-GUI.bat.
+2. Подтверди права администратора (UAC), выбери режим (2 — на флешку Ventoy, 4 — в папку на ПК) и нажми «Запустить сборку».
 `);
 }
 
@@ -2583,6 +3084,7 @@ export function generateFullBundle(
     toolsJson: generateToolsJson(tools, niniteApps, buildOptions, notifications, driverSettings),
     buildPs1: generateBuildPs1(buildOptions, notifications, driverSettings),
     guiPs1: generateGuiPs1(buildOptions),
+    buildExePs1: generateBuildExePs1(buildOptions),
     startBat: generateStartBat(),
     startGuiBat: generateStartGuiBat(),
     readmeTxt: generateReadmeTxt(),

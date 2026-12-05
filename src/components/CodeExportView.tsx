@@ -1,9 +1,12 @@
 import { useState } from 'react';
-import { Check, Copy, Download, FileCode2, FolderArchive, MonitorCheck } from 'lucide-react';
+import { Check, Copy, Download, FileCode2, FolderArchive, GitBranch, MonitorCheck } from 'lucide-react';
+import { BuildOptions } from '../types/serviceUsb';
 import { GeneratedBundle } from '../utils/scriptGenerator';
 
 interface CodeExportViewProps {
   bundle: GeneratedBundle;
+  buildOptions: BuildOptions;
+  onUpdateBuildOptions: (next: BuildOptions) => void;
   onDownloadZip: () => void;
 }
 
@@ -18,12 +21,17 @@ const FILE_TABS: { key: BundleFileKey; filename: string; desc: string }[] = [
   {
     key: 'guiPs1',
     filename: 'ServiceUSB-GUI.ps1',
-    desc: 'Графическая WPF-оболочка для Windows в стиле Mica & Bento: прогресс, пауза, справочник и выбор папки',
+    desc: 'Графическая WPF-оболочка для Windows в стиле Mica & Bento: прогресс, пауза, справочник и автообновление с GitHub',
+  },
+  {
+    key: 'buildExePs1',
+    filename: 'Build-EXE.ps1',
+    desc: 'Компилятор автономного ServiceUSB-Builder.exe (через PS2EXE) и сборка Portable ZIP с вшитым справочником',
   },
   {
     key: 'toolsJson',
     filename: 'tools.json',
-    desc: 'Актуальная конфигурация всех программ, Office 2021/2024, драйверпаков SDI/SDIO и уведомлений',
+    desc: 'Актуальная конфигурация всех программ, Office 2021/2024, драйверпаков SDI/SDIO, уведомлений и GitHub-обновлений',
   },
   {
     key: 'startGuiBat',
@@ -43,11 +51,16 @@ const FILE_TABS: { key: BundleFileKey; filename: string; desc: string }[] = [
   {
     key: 'readmeTxt',
     filename: 'README.txt',
-    desc: 'Краткая инструкция по запуску, Office 2021/2024 и режиму паузы',
+    desc: 'Краткая инструкция по запуску, сборке в EXE, Office 2021/2024 и режиму паузы',
   },
 ];
 
-export function CodeExportView({ bundle, onDownloadZip }: CodeExportViewProps) {
+export function CodeExportView({
+  bundle,
+  buildOptions,
+  onUpdateBuildOptions,
+  onDownloadZip,
+}: CodeExportViewProps) {
   const [selectedKey, setSelectedKey] = useState<BundleFileKey>('buildPs1');
   const [copied, setCopied] = useState(false);
 
@@ -80,10 +93,10 @@ export function CodeExportView({ bundle, onDownloadZip }: CodeExportViewProps) {
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <h1 className="text-lg font-semibold text-white">
-              Готовые скрипты и экспорт сборки
+              Готовые скрипты, сборка в EXE и экспорт
             </h1>
             <p className="mt-0.5 text-xs text-slate-300">
-              Скачайте полный ZIP-архив из 7 файлов (включая Справочник сервисника.html), распакуйте в папку на Windows 10/11 и запустите Start-GUI.bat.
+              Скачайте ZIP-архив из 8 файлов (включая Справочник сервисника.html и Build-EXE.ps1) или соберите готовый .exe через GitHub Actions.
             </p>
           </div>
           <button
@@ -96,14 +109,79 @@ export function CodeExportView({ bundle, onDownloadZip }: CodeExportViewProps) {
           </button>
         </div>
 
+        {/* GitHub Releases Auto-Update & EXE Settings */}
+        <div className="mica-subcard mt-4 rounded-xl p-4">
+          <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+            <div className="flex items-start gap-2.5">
+              <GitBranch className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" />
+              <div>
+                <p className="text-xs font-semibold text-white">
+                  Автообновление EXE/GUI из GitHub Releases
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-300">
+                  После синхронизации с GitHub вкладка <strong className="text-sky-200">Actions</strong> автоматически соберёт <code className="text-sky-200">ServiceUSB-Builder-Pro.exe</code> и прикрепит к релизу <code className="text-sky-200">latest</code>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="flex flex-col gap-1 text-[11px] text-slate-300">
+                <span>GitHub (owner/repo)</span>
+                <input
+                  type="text"
+                  value={buildOptions.githubUpdateRepo || ''}
+                  onChange={(e) =>
+                    onUpdateBuildOptions({
+                      ...buildOptions,
+                      githubUpdateRepo: e.target.value,
+                    })
+                  }
+                  placeholder="Malik-246/ServiceUSB-Builder-Pro"
+                  className="w-56 rounded-lg border border-white/15 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1 text-[11px] text-slate-300">
+                <span>Версия</span>
+                <input
+                  type="text"
+                  value={buildOptions.appVersion || '2.1.0'}
+                  onChange={(e) =>
+                    onUpdateBuildOptions({
+                      ...buildOptions,
+                      appVersion: e.target.value,
+                    })
+                  }
+                  className="w-20 rounded-lg border border-white/15 bg-slate-950/70 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                />
+              </label>
+
+              <label className="mt-4 inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={buildOptions.autoCheckUpdates ?? true}
+                  onChange={(e) =>
+                    onUpdateBuildOptions({
+                      ...buildOptions,
+                      autoCheckUpdates: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 accent-sky-500"
+                />
+                <span>Автопроверка обновлений</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
         {/* Windows Launch & Pause Guide */}
         <div className="mt-4 grid gap-3 border-t border-white/10 pt-4 md:grid-cols-3">
           <div className="mica-subcard flex items-start gap-2.5 rounded-xl p-3 text-xs">
             <MonitorCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" />
             <div>
-              <p className="font-semibold text-white">1. Распаковка и запуск</p>
+              <p className="font-semibold text-white">1. Распаковка или EXE</p>
               <p className="mt-0.5 text-slate-300">
-                Распакуйте ZIP в папку (например <code className="text-[11px] text-sky-200">C:\ServiceUSB-Builder</code>) и запустите <code className="text-[11px] text-sky-200">Start-GUI.bat</code>. Откроется окно программы без лишней консоли.
+                Запустите готовый <code className="text-[11px] text-sky-200">ServiceUSB-Builder-Pro.exe</code> (из GitHub Releases <code className="text-[11px] text-sky-200">latest</code>) либо <code className="text-[11px] text-sky-200">Start-GUI.bat</code>.
               </p>
             </div>
           </div>

@@ -41,7 +41,7 @@ func loadConfig(exeDir string) config {
 }
 
 func apiBase() string {
-	if v := os.Getenv("SUSB_API"); v != "" { // только для тестов
+	if v := os.Getenv("SUSB_API"); v != "" {
 		return v
 	}
 	return "https://api.github.com"
@@ -129,8 +129,8 @@ func updateFiles(c config, dir string, rel release) (int, error) {
 	}
 	n := 0
 	for _, f := range zr.File {
-		rel := path.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
-		if f.FileInfo().IsDir() || rel == "." || strings.HasPrefix(rel, "..") || path.IsAbs(rel) || strings.HasSuffix(rel, ".bat") {
+		relPath := path.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
+		if f.FileInfo().IsDir() || relPath == "." || strings.HasPrefix(relPath, "..") || path.IsAbs(relPath) || strings.HasSuffix(relPath, ".bat") {
 			continue
 		}
 		rc, err := f.Open()
@@ -142,8 +142,8 @@ func updateFiles(c config, dir string, rel release) (int, error) {
 		if err != nil {
 			return -1, err
 		}
-		keep := rel == "tools.json" && !c.OverwriteConfig // пользовательские настройки не затираем
-		if err := writeFile(filepath.Join(dir, filepath.FromSlash(rel)), data, keep); err != nil {
+		keep := relPath == "tools.json" && !c.OverwriteConfig
+		if err := writeFile(filepath.Join(dir, filepath.FromSlash(relPath)), data, keep); err != nil {
 			return -1, err
 		}
 		n++
@@ -170,7 +170,7 @@ func selfUpdate(c config, exe string, rel release) (bool, error) {
 		return false, err
 	}
 	os.Remove(exe + ".old")
-	if err := os.Rename(exe, exe+".old"); err != nil { // запущенный exe можно переименовать
+	if err := os.Rename(exe, exe+".old"); err != nil {
 		return false, err
 	}
 	if err := os.Rename(exe+".new", exe); err != nil {

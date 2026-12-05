@@ -22,12 +22,15 @@ jobs:
         with:
           go-version: "1.24"
 
+      - name: Проверка модульных тестов
+        run: npx --yes tsx@4.21.0 --test src/utils/*.test.ts
+
       # Скрипты флешки генерируются из кода приложения (src/utils/scriptGenerator.ts),
       # поэтому правки, сделанные в AI Studio, автоматически попадают в exe и в обновления.
       - name: Генерация скриптов
         run: |
           rm -rf bundle-out launcher/payload && mkdir -p launcher/payload
-          npx -y tsx@4.21.0 scripts/generate-bundle.ts bundle-out
+          npx --yes tsx@4.21.0 scripts/generate-bundle.ts bundle-out "${{ github.repository }}" "2.1.${{ github.run_number }}"
           cp bundle-out/* launcher/payload/
           rm -f launcher/payload/*.bat
           (cd launcher/payload && zip -q ../../payload.zip *)

@@ -80,6 +80,9 @@ export interface BuildOptions {
   autoRetryCount: number;
   autoRunSdio: boolean;
   refreshDays: number;
+  appVersion?: string;
+  githubUpdateRepo?: string;
+  autoCheckUpdates?: boolean;
 }
 
 export interface NotificationSettings {

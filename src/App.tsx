@@ -123,6 +123,7 @@ export default function App() {
       { name: 'Start.bat', content: bundle.startBat },
       { name: 'ServiceUSB-GUI.ps1', content: bundle.guiPs1 },
       { name: 'Build-ServiceUSB.ps1', content: bundle.buildPs1 },
+      { name: 'Build-EXE.ps1', content: bundle.buildExePs1 },
       { name: 'tools.json', content: bundle.toolsJson },
       { name: 'Справочник сервисника.html', content: bundle.handbookHtml },
       { name: 'README.txt', content: bundle.readmeTxt },
@@ -138,7 +139,7 @@ export default function App() {
 
     pushToast(
       'Архив сформирован',
-      'ServiceUSB-Builder-Pro.zip скачан (7 файлов, включая Справочник сервисника.html).',
+      'ServiceUSB-Builder-Pro.zip скачан (8 файлов, включая Справочник сервисника.html и Build-EXE.ps1).',
       'info'
     );
   };
@@ -256,7 +257,12 @@ export default function App() {
           )}
 
           {activeTab === 'export' && (
-            <CodeExportView bundle={bundle} onDownloadZip={handleDownloadZip} />
+            <CodeExportView
+              bundle={bundle}
+              buildOptions={buildOptions}
+              onUpdateBuildOptions={setBuildOptions}
+              onDownloadZip={handleDownloadZip}
+            />
           )}
         </main>
 

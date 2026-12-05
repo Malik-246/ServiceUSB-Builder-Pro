@@ -35,10 +35,21 @@ func isAdmin() bool {
 	return elev != 0
 }
 
-func relaunchAsAdmin(exe, dir string, args []string) {
-	shellExe.Call(0, uintptr(unsafe.Pointer(u16("runas"))), uintptr(unsafe.Pointer(u16(exe))),
-		uintptr(unsafe.Pointer(u16(strings.Join(args, " ")))), uintptr(unsafe.Pointer(u16(dir))), 1)
+func quoteWinArg(s string) string {
+	if s == "" || strings.ContainsAny(s, " \t\"") {
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	}
+	return s
 }
 
-// CREATE_NO_WINDOW: у GUI нет консоли, а окна сборки, которые он открывает, остаются видимыми.
+func relaunchAsAdmin(exe, dir string, args []string) {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = quoteWinArg(a)
+	}
+	shellExe.Call(0, uintptr(unsafe.Pointer(u16("runas"))), uintptr(unsafe.Pointer(u16(exe))),
+		uintptr(unsafe.Pointer(u16(strings.Join(q, " ")))), uintptr(unsafe.Pointer(u16(dir))), 1)
+}
+
+// CREATE_NO_WINDOW: у GUI нет консоли, а сборка запускается внутри окна программы.
 func hiddenAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{CreationFlags: 0x08000000} }

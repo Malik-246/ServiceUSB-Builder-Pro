@@ -89,7 +89,31 @@ describe('scriptGenerator', () => {
     assert.match(bundle.guiPs1, /BtnResumeSession/);
     assert.match(bundle.guiPs1, /BtnOpenFolder/);
     assert.match(bundle.guiPs1, /WinConsoleHelper/);
+    assert.match(bundle.guiPs1, /BtnCheckUpdate/);
+    assert.match(bundle.guiPs1, /BrdUpdate/);
+    assert.match(bundle.guiPs1, /DownloadStringTaskAsync/);
+    assert.match(bundle.guiPs1, /TxtBuildLog/);
+    assert.match(bundle.guiPs1, /Show-UsbPicker/);
+    assert.match(bundle.guiPs1, /Pump-BuildOutput/);
+    assert.match(bundle.guiPs1, /IsFaulted/);
+    assert.match(bundle.guiPs1, /SUSB_GUI/);
+    assert.match(bundle.buildPs1, /try \{ \[Console\]::OutputEncoding = \[System\.Text\.Encoding\]::UTF8 \} catch \{\}/);
+    assert.match(bundle.buildPs1, /\$psi\.CreateNoWindow = \$IsGuiChild/);
+    assert.match(bundle.buildPs1, /Ensure-7Zip/);
+    assert.match(bundle.buildPs1, /Expand-AnyArchive/);
+    assert.match(bundle.buildPs1, /Resolve-MajorGeeksUrl/);
+    assert.match(bundle.buildPs1, /Resolve-WingetPkgUrl/);
+    assert.ok(!bundle.buildPs1.includes('$pidVal:$chVal'));
+    assert.match(bundle.buildPs1, /sourceforge\\\.net/);
+    assert.match(bundle.buildPs1, /\/download/);
+    assert.match(bundle.buildPs1, /\[int\]\$DiskNumber = -1/);
+    assert.match(bundle.toolsJson, /sourceforge\.net\/projects\/crystaldiskinfo\/files\/latest\/download/);
+    assert.match(bundle.toolsJson, /sourceforge\.net\/projects\/hwinfo\/rss/);
+    assert.match(bundle.toolsJson, /free\.drweb\.ru\/download\+cureit\/gr\/\?lng=ru/);
+    assert.match(bundle.toolsJson, /Malik-246\/ServiceUSB-Builder-Pro/);
+    assert.match(bundle.buildExePs1, /Invoke-ps2exe/);
     assert.match(bundle.toolsJson, /"size_mb"/);
+    assert.match(bundle.toolsJson, /"updates"/);
     assert.match(bundle.startBat, /SELF_BAT/);
     assert.match(bundle.startBat, /WorkingDirectory/);
     assert.match(bundle.startBat, /pause/);
@@ -102,3 +126,4 @@ describe('scriptGenerator', () => {
     assert.match(bundle.handbookHtml, /Office 2021/);
   });
 });
+
