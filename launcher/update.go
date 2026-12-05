@@ -277,9 +277,16 @@ func selfUpdate(c config, exe string, rel release) (bool, error) {
 	if err := os.WriteFile(exe+".new", data, 0o755); err != nil {
 		return false, err
 	}
-	_ = os.Remove(exe + ".old")
-	if err := os.Rename(exe, exe+".old"); err != nil {
-		return false, err
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		_ = os.Remove(exe + ".old")
+		if renameErr = os.Rename(exe, exe+".old"); renameErr == nil {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if renameErr != nil {
+		return false, renameErr
 	}
 	if err := os.Rename(exe+".new", exe); err != nil {
 		_ = os.Rename(exe+".old", exe)

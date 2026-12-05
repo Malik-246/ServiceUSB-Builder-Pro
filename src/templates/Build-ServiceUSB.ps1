@@ -50,6 +50,7 @@ $script:CurrentTargetRoot = ''
 $script:CurrentToolName   = ''
 $script:CurrentToolExpectedMb = 0
 $script:CurrentDoneCount  = 0
+$script:CurrentToolIndex  = 0
 $script:TotalToolsCount   = 0
 $script:LastErrorMsg      = ''
 
@@ -160,6 +161,7 @@ function Write-GuiStatus($targetRoot, $pct, $currentName, $doneCount, $totalCoun
             totalMb      = [Math]::Round([double]$totalMb, 1)
             speedMbps    = [Math]::Round([double]$speedMbps, 1)
             doneCount    = [int]$doneCount
+            currentIndex = [int]$script:CurrentToolIndex
             totalCount   = [int]$totalCount
             state        = [string]$stateLabel
             lastError    = [string]$lastError
@@ -390,8 +392,13 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
                 } catch {}
             }
             if ($stageCode -eq 'extract') {
-                $itemPct = if ($pp -ge 0) { [int][Math]::Min(99, $pp) } else { 0 }
-                $speed = 0; $dlMb = 0; $totMb = 0
+                if ($pp -gt 0) {
+                    $itemPct = [int][Math]::Min(99, $pp)
+                } elseif ($totMb -gt 0 -and $bytes -gt 0) {
+                    $itemPct = [int][Math]::Min(99, [Math]::Round(($dlMb / $totMb) * 100))
+                } else {
+                    $itemPct = 0
+                }
             }
             $totCnt = [Math]::Max(1, $script:TotalToolsCount)
             $basePct = ($script:CurrentDoneCount / $totCnt) * 100.0
@@ -401,9 +408,10 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
             $lastUiTime = $now
 
             if ($stageCode -eq 'extract') {
-                if (($now - $lastLogTime).TotalSeconds -ge 10) {
-                    $ppTxt = if ($pp -ge 0) { "$pp%" } else { 'идёт...' }
-                    Say "  ... распаковка $ppTxt" 'DarkGray'
+                if (($now - $lastLogTime).TotalSeconds -ge 8) {
+                    $ppTxt = if ($itemPct -gt 0) { "$itemPct%" } elseif ($pp -ge 0) { "$pp%" } else { 'идёт...' }
+                    $mbTxt = if ($dlMb -gt 0) { (" ({0:N1} МБ · {1:N1} МБ/с)" -f $dlMb, $speed) } else { '' }
+                    Say "  ... распаковка $ppTxt$mbTxt" 'DarkGray'
                     $lastLogTime = $now
                 }
             } elseif ($bytes -gt 0 -and ($now - $lastLogTime).TotalSeconds -ge 4.5) {
@@ -1084,6 +1092,7 @@ foreach ($t in $tools) {
 
     $i++
     $lastToolName = $t.name
+    $script:CurrentToolIndex = $i
     $script:CurrentToolName = $t.name
     $script:CurrentToolExpectedMb = if ($t.size_mb) { [double]$t.size_mb } else { 0 }
     $script:CurrentDoneCount = ($ok.Count + $skipped.Count)
