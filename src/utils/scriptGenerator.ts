@@ -703,7 +703,7 @@ function Resolve-WingetPkgUrl($wingetId) {
     if (-not $instFile) { $instFile = $filesRaw | Where-Object { $_.name -match '\\.yaml$' } | Select-Object -First 1 }
     if (-not $instFile) { throw "не найден installer.yaml для $wingetId" }
     $yaml = Invoke-RestMethod $instFile.download_url -Headers $hdrs
-    $urls = @([regex]::Matches($yaml, '(?m)^\\s*InstallerUrl:\\s*(\\S+)') | ForEach-Object { $_.Groups[1].Value.Trim("'\\"') } | Select-Object -Unique)
+    $urls = @([regex]::Matches($yaml, '(?m)^\\s*InstallerUrl:\\s*(\\S+)') | ForEach-Object { $_.Groups[1].Value.Trim([char]39, [char]34) } | Select-Object -Unique)
     if ($urls.Count -eq 0) { throw "в манифесте $wingetId нет InstallerUrl" }
     $picked = $urls | Where-Object { $_ -match '(64|x64|win64)' -and $_ -match '\\.zip$' } | Select-Object -First 1
     if (-not $picked) { $picked = $urls | Where-Object { $_ -match '(64|x64|win64)' } | Select-Object -First 1 }
