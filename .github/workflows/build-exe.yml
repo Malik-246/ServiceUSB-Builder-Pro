@@ -38,13 +38,9 @@ jobs:
 
       - name: Сборка exe
         working-directory: launcher
-        env:
-          GOOS: windows
-          GOARCH: amd64
-          CGO_ENABLED: "0"
         run: |
           go run github.com/akavel/rsrc@v0.10.2 -ico app.ico -manifest app.manifest -arch amd64 -o rsrc_windows_amd64.syso
-          go build -trimpath -ldflags "-s -w -H windowsgui \
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui \
             -X main.repo=${{ github.repository }} \
             -X main.buildID=${{ github.sha }}" \
             -o ServiceUSB-Builder-Pro.exe .
