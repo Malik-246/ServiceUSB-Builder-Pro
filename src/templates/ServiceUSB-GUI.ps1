@@ -991,13 +991,13 @@ try {
                     <Border Grid.Row="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="22,18">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="176"/>
+                                <ColumnDefinition Width="188"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Grid Grid.Column="0" Width="150" Height="150" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                <Ellipse Width="150" Height="150" Stroke="#1B2B52" StrokeThickness="12"/>
-                                <Path x:Name="RingArc" Width="150" Height="150" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="None" Stroke="#38BDF8" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                <Ellipse x:Name="RingSpin" Width="172" Height="172" Stroke="#7DD3FC" StrokeThickness="2.4" StrokeDashArray="0.6 9" StrokeDashCap="Round" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                            <Grid Grid.Column="0" Width="174" Height="174" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                <Ellipse Width="150" Height="150" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#1B2B52" StrokeThickness="12"/>
+                                <Path x:Name="RingArc" Width="150" Height="150" HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="None" Stroke="#38BDF8" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Ellipse x:Name="RingSpin" Width="168" Height="168" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#7DD3FC" StrokeThickness="2.5" StrokeDashArray="0.2 8.4656" StrokeDashCap="Round" Opacity="0" RenderTransformOrigin="0.5,0.5">
                                     <Ellipse.RenderTransform>
                                         <RotateTransform x:Name="RingSpinRot" Angle="0"/>
                                     </Ellipse.RenderTransform>
@@ -2475,7 +2475,8 @@ try {
                     $LblProgressTask.Text = "Сборка полностью завершена ($($st.doneCount)/$($st.totalCount))!"
                 } else {
                     Set-DownloadAnim $true
-                    $LblProgressTask.Text = "Модуль $($st.doneCount)/$($st.totalCount) · обновлено $($st.updatedAt)"
+                    $idxNum = if ($st.currentIndex -and [int]$st.currentIndex -gt 0) { [int]$st.currentIndex } else { [int]$st.doneCount }
+                    $LblProgressTask.Text = "Модуль $idxNum/$($st.totalCount) (готово $($st.doneCount)) · обновлено $($st.updatedAt)"
                 }
             } catch {}
         }

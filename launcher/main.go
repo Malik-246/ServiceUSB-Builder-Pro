@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Подставляются при сборке через -ldflags -X (см. .github/workflows/build-exe.yml)
@@ -23,14 +24,22 @@ func main() {
 	exe, _ := os.Executable()
 	exeDir := filepath.Dir(exe)
 	args := os.Args[1:]
-	_ = os.Remove(exe + ".old")
+	for attempt := 0; attempt < 5; attempt++ {
+		if err := os.Remove(exe + ".old"); err == nil || os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 
 	if !isAdmin() {
 		relaunchAsAdmin(exe, exeDir, args)
 		return
 	}
 
-	dir := filepath.Join(exeDir, "ServiceUSB-Builder")
+	dir := exeDir
+	if filepath.Base(exeDir) != "ServiceUSB-Builder" {
+		dir = filepath.Join(exeDir, "ServiceUSB-Builder")
+	}
 	_ = os.MkdirAll(dir, 0o755)
 	logf(dir, "start, build=%s, repo=%s", buildID, repo)
 
@@ -128,7 +137,7 @@ func main() {
 				}
 				tail = "\n\n" + string(b)
 			}
-			if ee.ExitCode() != 1 || tail != "" {
+			if ee.ExitCode() != 1073807364 && (ee.ExitCode() != 1 || tail != "") {
 				message("ServiceUSB Builder PRO", "Программа завершилась с ошибкой (код "+itoa(ee.ExitCode())+").\nЖурнал: "+filepath.Join(dir, "gui.log")+tail)
 			}
 		} else {
