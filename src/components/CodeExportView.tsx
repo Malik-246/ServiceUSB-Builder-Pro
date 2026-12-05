@@ -34,6 +34,11 @@ const FILE_TABS: { key: BundleFileKey; filename: string; desc: string }[] = [
     desc: 'Актуальная конфигурация всех программ, Office 2021/2024, драйверпаков SDI/SDIO, уведомлений и GitHub-обновлений',
   },
   {
+    key: 'secretsJson',
+    filename: 'secrets.json',
+    desc: 'Отдельный файл секретов (Telegram Bot Token, Chat ID, Webhook URL) — не копируется на клиентские флешки',
+  },
+  {
     key: 'startGuiBat',
     filename: 'Start-GUI.bat',
     desc: 'Запуск графического интерфейса с корректным запросом прав администратора (UAC)',

@@ -118,7 +118,7 @@ export default function App() {
   };
 
   const handleDownloadZip = () => {
-    const zipBytes = buildZipArchive([
+    const zipFiles = [
       { name: 'Start-GUI.bat', content: bundle.startGuiBat },
       { name: 'Start.bat', content: bundle.startBat },
       { name: 'ServiceUSB-GUI.ps1', content: bundle.guiPs1 },
@@ -127,7 +127,16 @@ export default function App() {
       { name: 'tools.json', content: bundle.toolsJson },
       { name: 'Справочник сервисника.html', content: bundle.handbookHtml },
       { name: 'README.txt', content: bundle.readmeTxt },
-    ]);
+    ];
+    const hasSecrets = Boolean(
+      notifications.telegramBotToken.trim() ||
+        notifications.telegramChatId.trim() ||
+        notifications.webhookUrl.trim()
+    );
+    if (hasSecrets) {
+      zipFiles.push({ name: 'secrets.json', content: bundle.secretsJson });
+    }
+    const zipBytes = buildZipArchive(zipFiles);
 
     const blob = new Blob([zipBytes as unknown as BlobPart], { type: 'application/zip' });
     const url = URL.createObjectURL(blob);
@@ -139,7 +148,7 @@ export default function App() {
 
     pushToast(
       'Архив сформирован',
-      'ServiceUSB-Builder-Pro.zip скачан (8 файлов, включая Справочник сервисника.html и Build-EXE.ps1).',
+      `ServiceUSB-Builder-Pro.zip скачан (${zipFiles.length} файлов, включая Справочник сервисника.html и Build-EXE.ps1).`,
       'info'
     );
   };

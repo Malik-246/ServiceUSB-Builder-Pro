@@ -23,7 +23,7 @@ func main() {
 	exe, _ := os.Executable()
 	exeDir := filepath.Dir(exe)
 	args := os.Args[1:]
-	os.Remove(exe + ".old")
+	_ = os.Remove(exe + ".old")
 
 	if !isAdmin() {
 		relaunchAsAdmin(exe, exeDir, args)
@@ -31,13 +31,13 @@ func main() {
 	}
 
 	dir := filepath.Join(exeDir, "ServiceUSB-Builder")
-	os.MkdirAll(dir, 0o755)
+	_ = os.MkdirAll(dir, 0o755)
 	logf(dir, "start, build=%s, repo=%s", buildID, repo)
 
 	cfg := loadConfig(exeDir)
 	updateOnly := len(args) > 0 && args[0] == "--update-only"
 
-	// Одна проверка релиза latest на всё: сначала обновляем exe, затем скрипты.
+	// Одна быстрая проверка релиза latest на всё: сначала обновляем exe, затем скрипты.
 	var rel release
 	haveRel := false
 	if cfg.Repo != "" && (cfg.selfUpdateOn() || cfg.autoUpdateOn()) {
@@ -101,9 +101,11 @@ func main() {
 		// GUI с видимым окном PowerShell: ошибки видны сразу
 		cmd = exec.Command("cmd.exe", "/c", ps, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "ServiceUSB-GUI.ps1"), "&", "pause")
 	default:
+		guiLogPath := filepath.Join(dir, "gui.log")
+		rotateLogIfNeeded(guiLogPath, maxLogBytes)
 		cmd = exec.Command(ps, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "ServiceUSB-GUI.ps1"))
 		cmd.SysProcAttr = hiddenAttr()
-		if f, err := os.Create(filepath.Join(dir, "gui.log")); err == nil {
+		if f, err := os.Create(guiLogPath); err == nil {
 			logFile = f
 			cmd.Stdout, cmd.Stderr = f, f
 		}
@@ -113,7 +115,7 @@ func main() {
 	cmd.Env = append(os.Environ(), "SUSB_BUILD_ID="+buildID, "SUSB_EXE_PATH="+exe)
 	err := cmd.Run()
 	if logFile != nil {
-		logFile.Close()
+		_ = logFile.Close()
 	}
 
 	if err != nil {
@@ -137,17 +139,30 @@ func main() {
 }
 
 func extractEmbedded(dir string) error {
-	return fs.WalkDir(payload, "payload", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Name() == ".gitkeep" {
-			return err
+	var unpacked []string
+	err := fs.WalkDir(payload, "payload", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || d.Name() == ".gitkeep" {
+			return walkErr
 		}
 		rel := strings.TrimPrefix(p, "payload/")
 		if strings.HasSuffix(rel, ".bat") {
 			return nil
 		}
-		data, _ := payload.ReadFile(p)
-		return writeFile(filepath.Join(dir, filepath.FromSlash(rel)), data, rel == "tools.json")
+		data, readErr := payload.ReadFile(p)
+		if readErr != nil {
+			return readErr
+		}
+		if writeErr := writeFile(filepath.Join(dir, filepath.FromSlash(rel)), data, rel == "tools.json"); writeErr != nil {
+			return writeErr
+		}
+		unpacked = append(unpacked, rel)
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	cleanupStalePayloadFiles(dir, unpacked)
+	return nil
 }
 
 func writeFile(dst string, data []byte, preserve bool) error {
