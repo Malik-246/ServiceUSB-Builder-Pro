@@ -1,4 +1,4 @@
-﻿# =====================================================================
+# =====================================================================
 #  ServiceUSB Studio PRO — Windows GUI (WPF Bento Cockpit + Mica Aurora)
 #  Запускать через Start-GUI.bat или скомпилированный ServiceUSB-Builder.exe
 # =====================================================================
@@ -1011,7 +1011,14 @@ try {
                             <StackPanel x:Name="BrdCurrentOp" Grid.Column="1" VerticalAlignment="Center">
                                 <DockPanel LastChildFill="True">
                                     <TextBlock x:Name="LblItemPct" DockPanel.Dock="Right" Text="0%" FontSize="18" FontWeight="Bold" Foreground="#7DD3FC" Margin="10,0,0,0" VerticalAlignment="Center"/>
-                                    <Ellipse x:Name="ElpStagePulse" DockPanel.Dock="Left" Width="10" Height="10" Fill="#38BDF8" Margin="0,0,9,0" VerticalAlignment="Center" Opacity="0.55"/>
+                                    <Grid DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,9,0" VerticalAlignment="Center">
+                                        <Ellipse x:Name="ElpStageHalo" Width="10" Height="10" Fill="#38BDF8" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                            <Ellipse.RenderTransform>
+                                                <ScaleTransform x:Name="ElpHaloScale" ScaleX="1" ScaleY="1"/>
+                                            </Ellipse.RenderTransform>
+                                        </Ellipse>
+                                        <Ellipse x:Name="ElpStagePulse" Width="8" Height="8" Fill="#38BDF8" Opacity="0.65" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Grid>
                                     <TextBlock x:Name="LblCurrentApp" Text="Текущий модуль: ожидание" FontSize="19" FontWeight="Bold" Foreground="#F8FAFC" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <TextBlock x:Name="LblCurrentStats" Text="Нажмите «Запустить сборку»" FontSize="12.5" Foreground="#7DD3FC" TextTrimming="CharacterEllipsis" Margin="0,5,0,10"/>
@@ -1339,6 +1346,8 @@ try {
     $RectSweep         = $Window.FindName('RectSweep')
     $SweepShift        = $Window.FindName('SweepShift')
     $ElpStagePulse     = $Window.FindName('ElpStagePulse')
+    $ElpStageHalo      = $Window.FindName('ElpStageHalo')
+    $ElpHaloScale      = $Window.FindName('ElpHaloScale')
     $StgPrepare        = $Window.FindName('StgPrepare')
     $StgDownload       = $Window.FindName('StgDownload')
     $StgExtract        = $Window.FindName('StgExtract')
@@ -1438,9 +1447,31 @@ try {
         $script:AnimActive = [bool]$enabled
         try {
             if ($enabled) {
+                $haloEase = New-Object System.Windows.Media.Animation.CubicEase
+                $haloEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+                $haloDur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(1250))
+
+                if ($ElpHaloScale -ne $null) {
+                    $scaleAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+                    $scaleAnim.From = 0.85; $scaleAnim.To = 1.85
+                    $scaleAnim.Duration = $haloDur
+                    $scaleAnim.EasingFunction = $haloEase
+                    $scaleAnim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+                    $ElpHaloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $scaleAnim)
+                    $ElpHaloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $scaleAnim)
+                }
+                if ($ElpStageHalo -ne $null) {
+                    $haloOp = New-Object System.Windows.Media.Animation.DoubleAnimation
+                    $haloOp.From = 0.72; $haloOp.To = 0.0
+                    $haloOp.Duration = $haloDur
+                    $haloOp.EasingFunction = $haloEase
+                    $haloOp.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+                    $ElpStageHalo.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $haloOp)
+                }
+
                 $pulse = New-Object System.Windows.Media.Animation.DoubleAnimation
-                $pulse.From = 1.0; $pulse.To = 0.25
-                $pulse.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(650))
+                $pulse.From = 1.0; $pulse.To = 0.45
+                $pulse.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(720))
                 $pulse.AutoReverse = $true
                 $pulse.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
                 $ElpStagePulse.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $pulse)
@@ -1453,14 +1484,27 @@ try {
                 $RingSpinRot.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $spin)
 
                 $RectSweep.Visibility = [System.Windows.Visibility]::Visible
+                $barW = if ($PrgItem.ActualWidth -gt 40) { [double]$PrgItem.ActualWidth + 90.0 } else { 480.0 }
+                $sweepEase = New-Object System.Windows.Media.Animation.SineEase
+                $sweepEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
                 $sweep = New-Object System.Windows.Media.Animation.DoubleAnimation
-                $sweep.From = -80.0; $sweep.To = 340.0
-                $sweep.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(1150))
+                $sweep.From = -90.0; $sweep.To = $barW
+                $sweep.Duration = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(1250))
+                $sweep.EasingFunction = $sweepEase
                 $sweep.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
                 $SweepShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $sweep)
             } else {
+                if ($ElpHaloScale -ne $null) {
+                    $ElpHaloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $null)
+                    $ElpHaloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $null)
+                    $ElpHaloScale.ScaleX = 1.0; $ElpHaloScale.ScaleY = 1.0
+                }
+                if ($ElpStageHalo -ne $null) {
+                    $ElpStageHalo.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+                    $ElpStageHalo.Opacity = 0.0
+                }
                 $ElpStagePulse.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
-                $ElpStagePulse.Opacity = 0.55
+                $ElpStagePulse.Opacity = 0.65
                 $RingSpinRot.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null)
                 $RingSpin.Opacity = 0
                 $SweepShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
@@ -1512,10 +1556,13 @@ try {
                     else { $b.Background = $bgIdle; $b.BorderBrush = $bdIdle; $t.Foreground = $fgIdle }
                 }
             }
-            if ($state -eq 'completed') { $ElpStagePulse.Fill = $bc.ConvertFromString('#34D399') }
-            elseif ($state -eq 'error' -or $state -eq 'cancelled') { $ElpStagePulse.Fill = $bc.ConvertFromString('#F87171') }
-            elseif ($state -eq 'paused') { $ElpStagePulse.Fill = $bc.ConvertFromString('#FBBF24') }
-            else { $ElpStagePulse.Fill = $bc.ConvertFromString('#38BDF8') }
+            $dotHex = if ($state -eq 'completed') { '#34D399' }
+                      elseif ($state -eq 'error' -or $state -eq 'cancelled') { '#F87171' }
+                      elseif ($state -eq 'paused') { '#FBBF24' }
+                      else { '#38BDF8' }
+            $dotBrush = $bc.ConvertFromString($dotHex)
+            $ElpStagePulse.Fill = $dotBrush
+            if ($ElpStageHalo -ne $null) { $ElpStageHalo.Fill = $dotBrush }
         } catch {}
     }
 

@@ -947,11 +947,11 @@ export function BuildSimulator({
                   }`}
                 >
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${
+                    className={`h-2 w-2 shrink-0 rounded-full transition-colors ${
                       isDone
-                        ? 'bg-emerald-400'
+                        ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
                         : isActive
-                          ? 'animate-pulse bg-sky-300'
+                          ? 'bg-sky-300 shadow-[0_0_8px_rgba(125,211,252,0.9)]'
                           : 'bg-slate-600'
                     }`}
                   />
@@ -965,13 +965,13 @@ export function BuildSimulator({
           {(activeItem || running || completed || paused || cancelled) && (
             <div className="mt-3 rounded-xl border border-sky-400/25 bg-slate-950/55 p-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="relative flex h-3 w-3 shrink-0 items-center justify-center">
                     {running && (
-                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
+                      <span className="animate-dot-halo absolute inset-0 m-auto h-2 w-2 origin-center rounded-full bg-sky-400" />
                     )}
                     <span
-                      className={`relative inline-flex h-2.5 w-2.5 rounded-full ${
+                      className={`relative h-2 w-2 rounded-full ${
                         cancelled
                           ? 'bg-rose-400'
                           : paused

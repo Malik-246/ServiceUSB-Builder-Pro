@@ -8,11 +8,25 @@ import {
   LayoutTemplate,
   PackageCheck,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { IMPROVEMENTS_AUDIT } from '../data/defaultCatalog';
 import { DriverPackPreset, DriverPackSettings, ToolEntry } from '../types/serviceUsb';
 import { CatalogStats, formatSize } from '../utils/catalogLogic';
 import { ActiveTab } from './TopBar';
+import iconVariants12 from '../assets/images/icon_variants_1_2_1796551144171.jpg';
+import iconVariants34 from '../assets/images/icon_variants_3_4_1796551145022.jpg';
+import iconVariants56 from '../assets/images/icon_variants_5_6_1796551144647.jpg';
+import iconVariants78 from '../assets/images/icon_variants_7_8_1796551145618.jpg';
+import iconVariants910 from '../assets/images/icon_variants_9_10_1796551146274.jpg';
+
+const ICON_SHEETS = [
+  { id: '1-2', label: 'Варианты 1 и 2 · Молния-шестерня / Диагностический щит', src: iconVariants12 },
+  { id: '3-4', label: 'Варианты 3 и 4 · Металлическая «S» / Модульный 3D-куб', src: iconVariants34 },
+  { id: '5-6', label: 'Варианты 5 и 6 · Ключ и искра / Системный радар', src: iconVariants56 },
+  { id: '7-8', label: 'Варианты 7 и 8 · Хромовые крылья / Стеклянная призма', src: iconVariants78 },
+  { id: '9-10', label: 'Варианты 9 и 10 · Кибер-компас / Кнопка питания >_', src: iconVariants910 },
+];
 
 interface ImprovementsPanelProps {
   tools: ToolEntry[];
@@ -389,6 +403,35 @@ export function ImprovementsPanel({
             <span>14 автоматизированных позиций</span>
             <span className="font-mono text-emerald-300">curl -C - · aria2c</span>
           </div>
+        </div>
+      </section>
+
+      {/* Visual Showcase: 10 Modern App Icon Concepts */}
+      <section className="mica-card rounded-2xl p-5" aria-label="Варианты значка приложения">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-sky-300" />
+            <h2 className="text-base font-semibold text-white">
+              Варианты нового значка приложения (1–10)
+            </h2>
+          </div>
+          <span className="text-xs text-sky-200/80">
+            Напишите понравившийся номер (1–10) — поставлю его в ярлык .exe и шапку окна
+          </span>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {ICON_SHEETS.map((sheet) => (
+            <div key={sheet.id} className="mica-subcard overflow-hidden rounded-xl">
+              <img
+                src={sheet.src}
+                alt={sheet.label}
+                referrerPolicy="no-referrer"
+                className="aspect-video w-full object-cover"
+              />
+              <p className="px-3 py-2 text-xs font-medium text-slate-200">{sheet.label}</p>
+            </div>
+          ))}
         </div>
       </section>
 

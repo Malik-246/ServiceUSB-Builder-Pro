@@ -24,6 +24,14 @@ function escapePsSingle(value: string): string {
   return (value || '').replace(/'/g, "''");
 }
 
+function escapeXmlAttr(value: string): string {
+  return (value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function toWindowsPs1(content: string): string {
   const crlf = content.replace(/\r?\n/g, '\r\n');
   return crlf.startsWith('\uFEFF') ? crlf : `\uFEFF${crlf}`;
@@ -43,10 +51,9 @@ function applyTemplateTokens(template: string, tokens: Record<string, string>): 
 
 export function generateSecretsJson(notifications: NotificationSettings): string {
   const payload = {
-    _help: 'Секреты уведомлений (храните отдельно от публичного репозитория и не копируйте на клиентские флешки).',
-    telegram_bot_token: notifications.telegramBotToken || '',
-    telegram_chat_id: notifications.telegramChatId || '',
-    webhook_url: notifications.webhookUrl || '',
+    telegram_bot_token: (notifications.telegramBotToken || '').trim(),
+    telegram_chat_id: (notifications.telegramChatId || '').trim(),
+    webhook_url: (notifications.webhookUrl || '').trim(),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -137,12 +144,12 @@ export function generateBuildPs1(
   driverSettings: DriverPackSettings = DEFAULT_DRIVER_SETTINGS
 ): string {
   const rendered = applyTemplateTokens(PS_TEMPLATES.buildPs1, {
-    __REFRESH_DAYS__: String(buildOptions.refreshDays),
+    __REFRESH_DAYS__: String(buildOptions.refreshDays ?? 7),
     __RESUME_CURL__: String(Boolean(buildOptions.resumeWithCurl)),
     __USE_ARIA2__: String(Boolean(buildOptions.useAria2ForLargeFiles)),
     __VERIFY_CHECKSUMS__: String(Boolean(buildOptions.verifyChecksums)),
-    __PARALLEL_STREAMS__: String(Math.max(1, Math.min(16, buildOptions.parallelStreams || 1))),
-    __RETRY_LIMIT__: String(buildOptions.autoRetryCount),
+    __PARALLEL_STREAMS__: String(Math.max(1, Math.min(16, buildOptions.parallelStreams || 4))),
+    __RETRY_LIMIT__: String(Math.max(1, buildOptions.autoRetryCount || 3)),
     __WIN_TOAST__: String(Boolean(notifications.windowsToast)),
     __SOUND_CHIME__: String(Boolean(notifications.soundChime)),
     __VOICE_ANNOUNCEMENT__: String(Boolean(notifications.voiceAnnouncement)),
@@ -159,25 +166,26 @@ export function generateBuildPs1(
 }
 
 export function generateGuiPs1(buildOptions: BuildOptions): string {
-  const modeIndexMap: Record<string, number> = { '1': 0, '2': 1, '3': 2, '4': 3 };
-  const selectedIndex = modeIndexMap[buildOptions.mode] ?? 1;
-  const defaultLocalFolder = escapePsSingle(buildOptions.localFolderPath || 'C:\\ServiceUSB');
-  const defaultTarget = buildOptions.mode === '4' ? defaultLocalFolder : 'D:';
-  const appVersion = escapePsSingle(buildOptions.appVersion || '2.1.0');
-  const defaultGithubRepo = escapePsSingle((buildOptions.githubUpdateRepo || '').trim());
+  const mode = buildOptions.mode;
+  const selectedIdx = mode === '1' ? '0' : mode === '2' ? '1' : mode === '3' ? '2' : '3';
+  const rawLocalFolder = buildOptions.localFolderPath || 'C:\\ServiceUSB';
+  const defaultLocalFolder = escapePsSingle(rawLocalFolder);
+  const rawDefaultTarget = mode === '4' ? rawLocalFolder : 'D:';
+  const appVersion = (buildOptions.appVersion || '2.1.0').replace(/[&<>"']/g, '').trim() || '2.1.0';
+  const githubRepo = escapePsSingle((buildOptions.githubUpdateRepo || '').trim());
 
   const rendered = applyTemplateTokens(PS_TEMPLATES.guiPs1, {
     __APP_VERSION__: appVersion,
-    __SELECTED_INDEX__: String(selectedIndex),
-    __DEFAULT_TARGET__: defaultTarget,
-    __GITHUB_REPO__: defaultGithubRepo,
+    __SELECTED_INDEX__: selectedIdx,
+    __DEFAULT_TARGET__: escapeXmlAttr(rawDefaultTarget),
+    __GITHUB_REPO__: githubRepo,
     __LOCAL_DIR__: defaultLocalFolder,
   });
   return toWindowsPs1(rendered);
 }
 
 export function generateBuildExePs1(buildOptions: BuildOptions): string {
-  const appVersion = escapePsSingle(buildOptions.appVersion || '2.1.0');
+  const appVersion = escapePsSingle((buildOptions.appVersion || '2.1.0').trim() || '2.1.0');
   const rendered = applyTemplateTokens(PS_TEMPLATES.buildExePs1, {
     __APP_VERSION__: appVersion,
   });
@@ -233,10 +241,10 @@ export function generateReadmeTxt(): string {
 
 ВОЗМОЖНОСТИ ПРОДУКТА:
 1. Автоматизированы ручные загрузки:
-   - Windows 10 и Windows 11 ISO качаются напрямую через Fido.ps1.
-   - GPU-Z, FurMark, DDU качаются через встроенный winget download.
+   - Windows 10 и Windows 11 ISO качаются напрямую через Fido.ps1 или проверенные HTTPS-зеркала.
+   - GPU-Z, FurMark, DDU качаются через встроенный winget download / winget-pkgs / MajorGeeks.
    - AIDA64, Clonezilla, OCCT, WhoCrashed качаются напрямую/скрейпингом.
-   - Sergei Strelec WinPE автоматически качается через портативный aria2c (без раздачи).
+   - Sergei Strelec WinPE автоматически качается через портативный aria2c (без раздачи) или MajorGeeks с автоустановкой портативного 7-Zip.
    - Microsoft Office 2021 и Office 2024 LTSC качаются как полный офлайн-пакет через ODT (вместе с Установить_Офлайн.cmd).
    - Подкачка нужных драйверпаков SDI / SDIO (LAN, WLAN, Chipset, NVMe или полный пак) полностью автоматизирована.
 2. Встроенный офлайн-справочник диагноста:
@@ -245,13 +253,13 @@ export function generateReadmeTxt(): string {
 3. Режим паузы и продолжения на следующий день:
    - Нажмите «Пауза» в окне GUI или клавишу [P] в консоли.
    - Программа сохранит недокачанные .part / .aria2 файлы и чекпоинт (_Builder\\session.json).
-   - После выключения и включения компьютера просто откройте ServiceUSB-Builder-Pro.exe / Start-GUI.bat и нажмите «Продолжить с места паузы».
+   - После выключения и включения компьютера просто откройте ServiceUSB-Builder.exe / Start-GUI.bat и нажмите «Продолжить с места паузы».
 4. Сборка в EXE и автообновление с GitHub:
    - GitHub Actions автоматически собирает ServiceUSB-Builder-Pro.exe (и при необходимости Build-EXE.ps1 для локальной сборки).
    - Лаунчер сам обновляет и .exe, и скрипты с GitHub с сохранением вашего tools.json.
-5. Система уведомлений о готовности и безопасность:
+5. Система уведомлений о готовности и приватность секретов:
    - Системный Windows Toast, звук / голосовое оповещение, Telegram-бот, ntfy.sh или Webhook.
-   - Секреты (Telegram/Webhook) вынесены в отдельный secrets.json и не копируются на клиентскую флешку.
+   - Токены Telegram и Webhook хранятся отдельно в secrets.json и не копируются на клиентские флешки.
 
 КАК ЗАПУСТИТЬ:
 1. Запусти готовый ServiceUSB-Builder-Pro.exe (из GitHub Releases) или распакуй ZIP и запусти Start-GUI.bat.

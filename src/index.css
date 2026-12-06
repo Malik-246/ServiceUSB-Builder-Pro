@@ -107,6 +107,17 @@
   }
 }
 
+@keyframes dotHalo {
+  0% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  75%, 100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
 .animate-tab-in {
   animation: tabReveal 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -121,6 +132,10 @@
 
 .animate-stage-pulse {
   animation: stagePulse 1.8s ease-in-out infinite;
+}
+
+.animate-dot-halo {
+  animation: dotHalo 1.3s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 .anim-delay-1 { animation-delay: 0.03s; }
@@ -247,7 +262,8 @@
   .animate-tab-in,
   .animate-card-in,
   .animate-progress-sweep,
-  .animate-stage-pulse {
+  .animate-stage-pulse,
+  .animate-dot-halo {
     animation: none;
   }
   .mica-card,

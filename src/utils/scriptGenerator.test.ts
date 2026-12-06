@@ -166,6 +166,14 @@ describe('scriptGenerator', () => {
     assert.match(bundle.buildPs1, /secrets\.json/);
     assert.ok(!bundle.buildPs1.includes(`.Trim("'\\"')`));
     assert.match(bundle.buildPs1, /\.Trim\(\[char\]39, \[char\]34\)/);
+    assert.match(bundle.buildPs1, /Find-Existing7Zip/);
+    assert.match(bundle.buildPs1, /7z\\d\+-x64\\\.msi/);
+    assert.match(bundle.buildPs1, /\$password = 'strelec'/);
+    assert.match(bundle.buildPs1, /"-p\$password"/);
+    assert.match(bundle.buildPs1, /archive\.org\/download\/Win11_24H2_Russian_x64/);
+    assert.match(bundle.buildPs1, /PlatformArch x64/);
+    assert.match(bundle.guiPs1, /ElpStageHalo/);
+    assert.match(bundle.guiPs1, /ElpHaloScale/);
   });
 });
 

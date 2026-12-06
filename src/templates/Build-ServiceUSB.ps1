@@ -1,4 +1,4 @@
-﻿# =====================================================================
+# =====================================================================
 #  ФЛЕШКА СЕРВИСНИКА PRO v2.1 — автоматический сборщик с паузой и уведомлениями
 #  Ventoy + Fido Windows ISO + Winget + Aria2 + Curl (-C -) + Пауза/Продолжение
 #  Сгенерировано в ServiceUSB Studio
@@ -417,33 +417,109 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
     return $proc.ExitCode
 }
 
-function Ensure-7Zip {
+function Find-Existing7Zip {
     $cmd7z = Get-Command '7z.exe' -ErrorAction SilentlyContinue
-    if ($cmd7z) { return $cmd7z.Source }
+    if ($cmd7z -and $cmd7z.Source -and (Test-Path $cmd7z.Source)) { return $cmd7z.Source }
+    $sevenDir = Join-Path $env:TEMP 'ServiceUSB-7zip'
     foreach ($p in @(
         (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
         (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'),
-        (Join-Path $env:TEMP 'ServiceUSB-7zip\7z.exe')
+        (Join-Path $env:LOCALAPPDATA 'Programs\7-Zip\7z.exe'),
+        (Join-Path $Here 'tools\7z\7z.exe'),
+        (Join-Path $sevenDir '7z.exe'),
+        (Join-Path $sevenDir 'Files\7-Zip\7z.exe'),
+        (Join-Path $sevenDir 'PFiles\7-Zip\7z.exe')
     )) {
         if ($p -and (Test-Path $p)) { return $p }
     }
-    $sevenDir = Join-Path $env:TEMP 'ServiceUSB-7zip'
-    New-Item -ItemType Directory $sevenDir -Force | Out-Null
-    $a = Get-GithubAsset 'ip7z/7zip' '^7z\d+-x64\.exe$'
-    $inst = Join-Path $sevenDir $a.File
-    if (-not (Test-Path $inst)) { Get-WebFile $a.Url $inst }
-    Start-Process -FilePath $inst -ArgumentList @('/S', "/D=$sevenDir") -Wait -WindowStyle Hidden | Out-Null
-    $exe = Join-Path $sevenDir '7z.exe'
-    if (-not (Test-Path $exe)) { throw '7z.exe не найден после установки 7-Zip' }
-    return $exe
+    if (Test-Path $sevenDir) {
+        $foundWithDll = Get-ChildItem $sevenDir -Recurse -Filter '7z.exe' -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.DirectoryName '7z.dll') } | Select-Object -First 1
+        if ($foundWithDll) { return $foundWithDll.FullName }
+        $foundAny = Get-ChildItem $sevenDir -Recurse -Filter '7z.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($foundAny) { return $foundAny.FullName }
+    }
+    return $null
 }
 
-function Expand-AnyArchive($archivePath, $destDir) {
+function Ensure-7Zip {
+    $existing = Find-Existing7Zip
+    if ($existing) { return $existing }
+
+    $sevenDir = Join-Path $env:TEMP 'ServiceUSB-7zip'
+    New-Item -ItemType Directory $sevenDir -Force | Out-Null
+
+    # 1. Портативная распаковка MSI (гарантирует 7z.exe + 7z.dll без установки в систему)
+    try {
+        Say '  Скачиваю портативный 7-Zip (MSI)...' 'DarkCyan'
+        $msiUrl = 'https://www.7-zip.org/a/7z2301-x64.msi'
+        $msiFile = '7z2301-x64.msi'
+        $msiSha = ''
+        try {
+            $a = Get-GithubAsset 'ip7z/7zip' '^7z\d+-x64\.msi$'
+            $msiUrl = $a.Url; $msiFile = $a.File; $msiSha = $a.Sha256
+        } catch {}
+        $msiPath = Join-Path $sevenDir $msiFile
+        if (-not (Test-Path $msiPath)) {
+            Get-WebFile $msiUrl $msiPath
+            [void](Test-DownloadedFileIntegrity $msiPath $msiSha)
+        }
+        $msiOut = Join-Path $sevenDir 'msi'
+        if (Test-Path $msiOut) { Remove-Item $msiOut -Recurse -Force -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory $msiOut -Force | Out-Null
+        $q = [char]34
+        Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', ($q + $msiPath + $q), '/qn', ('TARGETDIR=' + $q + $msiOut + $q)) -Wait -WindowStyle Hidden | Out-Null
+        $found = Find-Existing7Zip
+        if ($found) { return $found }
+    } catch {
+        if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+        if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') { throw '__PAUSE_REQUESTED__' }
+    }
+
+    # 2. Резерв через winget
+    if ($HasWinget) {
+        try {
+            & winget.exe install --id 7zip.7zip -e --silent --accept-package-agreements --accept-source-agreements *> $null
+            $found = Find-Existing7Zip
+            if ($found) { return $found }
+        } catch {}
+    }
+
+    # 3. Резерв через EXE-установщик 7-Zip с GitHub
+    try {
+        $aExe = Get-GithubAsset 'ip7z/7zip' '^7z\d+-x64\.exe$'
+        $inst = Join-Path $sevenDir $aExe.File
+        if (-not (Test-Path $inst)) {
+            Get-WebFile $aExe.Url $inst
+            [void](Test-DownloadedFileIntegrity $inst $aExe.Sha256)
+        }
+        $q = [char]34
+        Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', ($q + $q + $inst + $q + ' /S /D=' + $q + $sevenDir + $q + $q)) -Wait -WindowStyle Hidden | Out-Null
+        $found = Find-Existing7Zip
+        if ($found) { return $found }
+    } catch {
+        if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+        if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') { throw '__PAUSE_REQUESTED__' }
+    }
+
+    # 4. Минимальный консольный 7zr.exe (для .7z)
+    $szr = Join-Path $sevenDir '7zr.exe'
+    try {
+        if (-not (Test-Path $szr)) { Get-WebFile 'https://www.7-zip.org/a/7zr.exe' $szr }
+        if (Test-Path $szr) { return $szr }
+    } catch {}
+
+    throw '7z.exe не найден после попытки портативной установки 7-Zip'
+}
+
+function Expand-AnyArchive($archivePath, $destDir, $password = '') {
     if (Test-Path $destDir) { Remove-Item $destDir -Recurse -Force }
     New-Item -ItemType Directory $destDir -Force | Out-Null
     $arcName = [IO.Path]::GetFileName($archivePath)
+    if ([string]::IsNullOrWhiteSpace($password) -and ($arcName -match 'strelec')) {
+        $password = 'strelec'
+    }
     Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'extract' "Распаковка $arcName" 0 $script:CurrentToolExpectedMb 0 65 $script:LastErrorMsg
-    if ($archivePath -match '\.zip$') {
+    if ($archivePath -match '\.zip$' -and -not $password) {
         try {
             Expand-Archive -Path $archivePath -DestinationPath $destDir -Force
             return
@@ -453,16 +529,22 @@ function Expand-AnyArchive($archivePath, $destDir) {
         $sz = Ensure-7Zip
         $pctFile = Join-Path $env:TEMP 'ServiceUSB-extract.pct'
         $cmdFile = Join-Path $env:TEMP 'ServiceUSB-extract.cmd'
-        Remove-Item $pctFile -Force -ErrorAction SilentlyContinue
-        $cmdLines = @('@echo off', 'chcp 65001 >nul', ('"' + $sz + '" x "-o' + $destDir + '" -y -bsp1 -bso0 "' + $archivePath + '" > "' + $pctFile + '" 2>&1'))
-        [IO.File]::WriteAllText($cmdFile, ($cmdLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
-        $code = Invoke-ProcessWithPause 'cmd.exe' @('/c', $cmdFile) $destDir 'extract' "Распаковка $arcName" $pctFile
-        if ($code -eq 0) { return }
-        throw "7z код $code"
+        $q = [char]34
+        $pwList = if ($password) { @("-p$password", '-p-') } else { @('-p-') }
+        $lastCode = 1
+        foreach ($pwArg in $pwList) {
+            Remove-Item $pctFile -Force -ErrorAction SilentlyContinue
+            $cmdLine = ($q + $sz + $q + ' x ' + $q + '-o' + $destDir + $q + ' ' + $pwArg + ' -y -bsp1 -bso0 ' + $q + $archivePath + $q + ' > ' + $q + $pctFile + $q + ' 2>&1')
+            $cmdLines = @('@echo off', 'chcp 65001 >nul', $cmdLine)
+            [IO.File]::WriteAllText($cmdFile, ($cmdLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+            $lastCode = Invoke-ProcessWithPause 'cmd.exe' @('/c', $cmdFile) $destDir 'extract' "Распаковка $arcName" $pctFile
+            if ($lastCode -eq 0) { return }
+        }
+        throw "7z код $lastCode"
     } catch {
         if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
         if ($_.Exception.Message -eq '__PAUSE_REQUESTED__') { throw '__PAUSE_REQUESTED__' }
-        if (Get-Command 'tar.exe' -ErrorAction SilentlyContinue) {
+        if (-not $password -and (Get-Command 'tar.exe' -ErrorAction SilentlyContinue)) {
             $tCode = Invoke-ProcessWithPause 'tar.exe' @('-xf', $archivePath, '-C', $destDir) $destDir 'extract' "Распаковка $arcName"
             if ($tCode -eq 0) { return }
         }
@@ -648,23 +730,95 @@ function Get-ScrapedLink($page, $pattern, $base) {
     return @{ Url = $link; File = $file; Version = $file }
 }
 
-function Get-FidoWindowsUrl($winVer, $lang) {
-    if ($script:FidoBlockedMsg) { throw $script:FidoBlockedMsg }
-    $fido = Ensure-Fido
-    $rawLines = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$fido" -Win $winVer -Rel Latest -Lang $lang -Arch x64 -GetUrl 2>&1)
-    $url = ($rawLines | ForEach-Object { "$_" } | Where-Object { $_ -match '^https?://' } | Select-Object -Last 1)
-    if ($url) { $url = $url.Trim() } else { $url = '' }
-    if (-not ($url -match '^https?://')) {
-        $hint = ($rawLines | ForEach-Object { "$_" } | Select-Object -Last 2) -join ' '
-        if ($hint -match 'Sentinel|rejected|blocked|forbidden|403') {
-            $script:FidoBlockedMsg = 'Microsoft отклонил запрос ссылки на ISO Windows (Sentinel). Обычно это блокировка по региону/IP, прокси или VPN. Скачайте ISO вручную со страницы Microsoft — она записана в файл «СКАЧАТЬ ВРУЧНУЮ.txt».'
-            throw $script:FidoBlockedMsg
+function Test-UrlHeadOk($testUrl) {
+    if ([string]::IsNullOrWhiteSpace($testUrl)) { return $false }
+    try {
+        if ($HasCurl) {
+            $hArgs = @('-sIL', '--max-time', '15', '-A', 'Wget/1.21.4')
+            if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
+            $hArgs += $testUrl
+            $hdr = (& curl.exe @hArgs 2>$null) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and $hdr -match 'HTTP/\S+\s+200' -and $hdr -notmatch '(?im)^content-type:\s*text/html') {
+                return $true
+            }
+            return $false
         }
-        throw "Fido не смог получить ссылку на Windows $winVer ($hint)"
+        $resp = Invoke-WebRequest -Uri $testUrl -Method Head -TimeoutSec 15 -UserAgent 'Wget/1.21.4' -UseBasicParsing
+        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400)
+    } catch {
+        return $false
     }
-    $file = [IO.Path]::GetFileName(($url -split '\?')[0])
-    if (-not $file -or ($file -notmatch '\.iso$')) { $file = "Win$winVer-x64-$lang.iso" }
-    return @{ Url = $url; File = $file; Version = "Fido-$winVer-$file" }
+}
+
+function Get-FidoWindowsUrl($winVer, $lang) {
+    $fidoErr = ''
+    if (-not $script:FidoBlockedMsg) {
+        try {
+            $fido = Ensure-Fido
+            $fidoEsc = $fido.Replace("'", "''")
+            foreach ($relArg in @('Latest', '')) {
+                $relPart = if ($relArg) { " -Rel '$relArg'" } else { '' }
+                $psCmd = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072; & '$fidoEsc' -Win 'Windows $winVer'$relPart -Lang '$lang' -Arch x64 -PlatformArch x64 -GetUrl"
+                $rawLines = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $psCmd 2>&1)
+                $url = ($rawLines | ForEach-Object { "$_" } | Where-Object { $_ -match '^https?://' } | Select-Object -Last 1)
+                if ($url) { $url = $url.Trim() } else { $url = '' }
+                if ($url -match '^https?://' -and (Test-UrlHeadOk $url)) {
+                    $file = [IO.Path]::GetFileName(($url -split '\?')[0])
+                    if (-not $file -or ($file -notmatch '\.iso$')) { $file = "Win$winVer-x64-$lang.iso" }
+                    return @{ Url = $url; File = $file; Version = "Fido-$winVer-$file" }
+                }
+                $hint = ($rawLines | ForEach-Object { "$_" } | Select-Object -Last 2) -join ' '
+                if ($hint -match 'Sentinel|rejected|blocked|forbidden|403|715-123130') {
+                    $script:FidoBlockedMsg = 'Microsoft Sentinel отклонил прямой запрос'
+                    break
+                }
+                $fidoErr = $hint
+            }
+        } catch {
+            $fidoErr = $_.Exception.Message
+        }
+    }
+
+    Say "  Fido не вернул прямую ссылку Microsoft ($($script:FidoBlockedMsg)$fidoErr) — ищу проверенное HTTPS-зеркало ISO..." 'Yellow'
+
+    $candidates = @()
+    if ($winVer -eq '11') {
+        if ($lang -match 'Russian|ru') {
+            $candidates += 'https://archive.org/download/Win11_24H2_Russian_x64/Win11_24H2_Russian_x64.iso'
+        }
+        $candidates += 'https://dl.bobpony.com/windows/11/en-us_windows_11_consumer_editions_version_24h2_x64_dvd_1d57d50f.iso'
+    } else {
+        if ($lang -match 'Russian|ru') {
+            $candidates += 'https://archive.org/download/ru-ru_windows_10_consumer_editions_version_22h2_updated_june_2023_x64_dvd_4ed7dac5/ru-ru_windows_10_consumer_editions_version_22h2_updated_june_2023_x64_dvd_4ed7dac5.iso'
+        }
+        $candidates += 'https://dl.bobpony.com/windows/10/en-us_windows_10_consumer_editions_version_22h2_updated_oct_2023_x64_dvd_d3c16c7b.iso'
+    }
+
+    # Динамический поиск актуального ISO в каталоге archive.org
+    try {
+        $langTerm = if ($lang -match 'Russian|ru') { 'Russian' } else { 'English' }
+        $searchUri = "https://archive.org/advancedsearch.php?q=title:(Windows+$winVer)+AND+($langTerm)+AND+(x64)+AND+mediatype:software&fl[]=identifier&sort[]=downloads+desc&rows=5&output=json"
+        $sr = Invoke-RestMethod -Uri $searchUri -UserAgent 'ServiceUSB-Builder-Pro' -TimeoutSec 15
+        foreach ($doc in @($sr.response.docs)) {
+            if (-not $doc.identifier) { continue }
+            $meta = Invoke-RestMethod -Uri "https://archive.org/metadata/$($doc.identifier)/files" -UserAgent 'ServiceUSB-Builder-Pro' -TimeoutSec 15
+            $isoEntry = @($meta.result) | Where-Object { $_.name -match '\.iso$' -and [int64]$_.size -gt 2500000000 } | Select-Object -First 1
+            if ($isoEntry) {
+                $candidates += ("https://archive.org/download/$($doc.identifier)/" + [Uri]::EscapeDataString($isoEntry.name))
+            }
+        }
+    } catch {}
+
+    foreach ($cand in ($candidates | Select-Object -Unique)) {
+        if (Test-UrlHeadOk $cand) {
+            $isoFile = [IO.Path]::GetFileName(($cand -split '\?')[0])
+            if (-not $isoFile -or ($isoFile -notmatch '\.iso$')) { $isoFile = "Win$winVer-x64-$lang.iso" }
+            Say "  Найдено рабочее зеркало ISO: $isoFile" 'Cyan'
+            return @{ Url = $cand; File = $isoFile; Version = "Mirror-$winVer-$isoFile" }
+        }
+    }
+
+    throw "Не удалось получить ссылку на ISO Windows $winVer (Microsoft заблокировал запрос, резервные зеркала не ответили)."
 }
 
 function Resolve-MajorGeeksUrl($mgDetailsPage) {
@@ -673,7 +827,7 @@ function Resolve-MajorGeeksUrl($mgDetailsPage) {
     if (-not $mir.Success) { throw "не найдена ссылка зеркала MajorGeeks на $mgDetailsPage" }
     $mirrorPageUrl = 'https://www.majorgeeks.com/' + $mir.Value.TrimStart('/')
     $mirHtml = if ($HasCurl) { Invoke-CurlText $mirrorPageUrl $UA $mgDetailsPage } else { (Invoke-WebRequest -Uri $mirrorPageUrl -UserAgent $UA -Headers @{ Referer = $mgDetailsPage } -UseBasicParsing).Content }
-    $dlMatch = [regex]::Match($mirHtml, 'https?://files\d+\.majorgeeks\.com/[^"''<>\r\n]+?\.(?:exe|zip|rar|7z|iso)')
+    $dlMatch = [regex]::Match($mirHtml, 'https?://files\d+\.majorgeeks\.com/[^"''<>\s]+?\.(?:exe|zip|rar|7z|iso)')
     if (-not $dlMatch.Success) { throw "не найдена прямая файловая ссылка на $mirrorPageUrl" }
     $rawUrl = $dlMatch.Value.Trim()
     $fname = [IO.Path]::GetFileName(($rawUrl -split '\?')[0])
