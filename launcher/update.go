@@ -212,6 +212,96 @@ func cleanupStalePayloadFiles(dir string, currentFiles []string) {
 	_ = os.WriteFile(markerPath, []byte(strings.Join(currentFiles, "\n")), 0o644)
 }
 
+func mergeToolsJson(existing, incoming []byte) []byte {
+	var oldObj, incObj map[string]any
+	if json.Unmarshal(bytes.TrimPrefix(existing, []byte("\xef\xbb\xbf")), &oldObj) != nil {
+		return existing
+	}
+	if json.Unmarshal(bytes.TrimPrefix(incoming, []byte("\xef\xbb\xbf")), &incObj) != nil {
+		return existing
+	}
+	oldToolsRaw, okOld := oldObj["tools"].([]any)
+	incToolsRaw, okInc := incObj["tools"].([]any)
+	if !okOld || !okInc {
+		return existing
+	}
+
+	userEnabled := make(map[string]bool, len(oldToolsRaw))
+	for _, item := range oldToolsRaw {
+		if m, ok := item.(map[string]any); ok {
+			if name, _ := m["name"].(string); name != "" {
+				if en, okEn := m["enabled"].(bool); okEn {
+					userEnabled[name] = en
+				}
+			}
+		}
+	}
+
+	incomingNames := make(map[string]struct{}, len(incToolsRaw))
+	mergedTools := make([]any, 0, len(incToolsRaw))
+	for _, item := range incToolsRaw {
+		if m, ok := item.(map[string]any); ok {
+			if name, _ := m["name"].(string); name != "" {
+				incomingNames[name] = struct{}{}
+				if en, found := userEnabled[name]; found {
+					m["enabled"] = en
+				}
+			}
+			mergedTools = append(mergedTools, m)
+		} else {
+			mergedTools = append(mergedTools, item)
+		}
+	}
+
+	for _, item := range oldToolsRaw {
+		if m, ok := item.(map[string]any); ok {
+			if name, _ := m["name"].(string); name != "" {
+				if _, exists := incomingNames[name]; !exists {
+					mergedTools = append(mergedTools, m)
+				}
+			}
+		}
+	}
+	incObj["tools"] = mergedTools
+
+	for _, key := range []string{"ninite_apps", "refresh_days", "driver_packs", "engine", "notifications"} {
+		if v, exists := oldObj[key]; exists {
+			incObj[key] = v
+		}
+	}
+	if oldUpd, okOldUpd := oldObj["updates"].(map[string]any); okOldUpd {
+		if incUpd, okIncUpd := incObj["updates"].(map[string]any); okIncUpd {
+			if repoVal, okRepo := oldUpd["github_repo"].(string); okRepo && repoVal != "" {
+				incUpd["github_repo"] = repoVal
+			}
+			if acVal, okAc := oldUpd["auto_check"].(bool); okAc {
+				incUpd["auto_check"] = acVal
+			}
+		}
+	}
+
+	out, err := json.MarshalIndent(incObj, "", "  ")
+	if err != nil {
+		return existing
+	}
+	return append(out, '\n')
+}
+
+func writeMergedToolsJson(dst string, incoming []byte, overwrite bool) error {
+	if overwrite {
+		return writeFile(dst, incoming, false)
+	}
+	existing, err := os.ReadFile(dst)
+	if err != nil {
+		return writeFile(dst, incoming, false)
+	}
+	merged := mergeToolsJson(existing, incoming)
+	if bytes.Equal(merged, existing) {
+		return nil
+	}
+	return writeFile(dst, merged, false)
+}
+
 // updateFiles скачивает скрипты из релиза, если появилась новая сборка.
 // n=-1 — обновление не требовалось.
 func updateFiles(c config, dir string, rel release) (int, error) {
@@ -245,9 +335,15 @@ func updateFiles(c config, dir string, rel release) (int, error) {
 		if err != nil {
 			return -1, err
 		}
-		keep := relPath == "tools.json" && !c.OverwriteConfig
-		if err := writeFile(filepath.Join(dir, filepath.FromSlash(relPath)), data, keep); err != nil {
-			return -1, err
+		dstPath := filepath.Join(dir, filepath.FromSlash(relPath))
+		var writeErr error
+		if relPath == "tools.json" {
+			writeErr = writeMergedToolsJson(dstPath, data, c.OverwriteConfig)
+		} else {
+			writeErr = writeFile(dstPath, data, false)
+		}
+		if writeErr != nil {
+			return -1, writeErr
 		}
 		unpacked = append(unpacked, relPath)
 		n++

@@ -324,9 +324,12 @@ function Invoke-CurlText($url, $agent, $referer = '') {
     return ((& curl.exe @argsList) -join "`n")
 }
 
-function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCode = 'download', $stageDesc = '', $pctFile = '') {
+function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCode = 'download', $stageDesc = '', $pctFile = '', $workingDir = '') {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exePath
+    if ($workingDir -and (Test-Path $workingDir)) {
+        $psi.WorkingDirectory = $workingDir
+    }
     $escapedArgs = @()
     foreach ($a in $argArray) {
         $s = [string]$a
@@ -394,8 +397,12 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
                 $speed = 0; $dlMb = 0; $totMb = 0
             }
             $totCnt = [Math]::Max(1, $script:TotalToolsCount)
-            $basePct = ($script:CurrentDoneCount / $totCnt) * 100.0
-            $smoothPct = [int][Math]::Min(99, [Math]::Round($basePct + ($itemPct / 100.0) * (100.0 / $totCnt)))
+            if ($stageCode -eq 'drivers') {
+                $smoothPct = [int][Math]::Min(99, [Math]::Round(92.0 + ($itemPct / 100.0) * 7.0))
+            } else {
+                $basePct = ($script:CurrentDoneCount / $totCnt) * 100.0
+                $smoothPct = [int][Math]::Min(99, [Math]::Round($basePct + ($itemPct / 100.0) * (100.0 / $totCnt)))
+            }
             $desc = if ($stageDesc) { $stageDesc } else { $script:CurrentToolName }
             Write-GuiStatus $script:CurrentTargetRoot $smoothPct $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' $stageCode $desc $dlMb $totMb $speed $itemPct $script:LastErrorMsg
             $lastUiTime = $now
@@ -598,12 +605,13 @@ function Get-WebFile($url, $outFile, $referer = '') {
             if (Test-CancelRequested) { throw '__CANCEL_REQUESTED__' }
             if (Test-PauseRequested)  { throw '__PAUSE_REQUESTED__' }
             try {
+                $useRef = $sendReferer -and ($attempt -eq 1)
                 if ($HasCurl) {
                     $curlArgs = @('-L', '--fail', '--retry', '3', '--retry-delay', '3', '--connect-timeout', '30', '-A', $agent)
                     if ($HasSchannelCurl) { $curlArgs += '--ssl-no-revoke' }
                     if ($attempt -ge 2) { $curlArgs += '--http1.1' }
                     if ($IsGuiChild) { $curlArgs += '-sS' }
-                    if ($sendReferer) { $curlArgs += @('-e', $referer) }
+                    if ($useRef) { $curlArgs += @('-e', $referer) }
                     if ($ResumeCurl -and (Test-Path $tmp)) {
                         $curlArgs += @('-C', '-')
                     }
@@ -618,7 +626,7 @@ function Get-WebFile($url, $outFile, $referer = '') {
                 } else {
                     if (Test-Path $tmp) { Remove-Item $tmp -Force }
                     $hdrs = @{}
-                    if ($sendReferer) { $hdrs['Referer'] = $referer }
+                    if ($useRef) { $hdrs['Referer'] = $referer }
                     Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'download' "Скачивание $fName" 0 $script:CurrentToolExpectedMb 0 15 $script:LastErrorMsg
                     Invoke-WebRequest -Uri $url -OutFile $tmp -UserAgent $agent -Headers $hdrs -UseBasicParsing
                 }
@@ -634,6 +642,23 @@ function Get-WebFile($url, $outFile, $referer = '') {
             }
         }
         if (-not $script:PauseRequested -and -not $script:CancelRequested -and (Test-Path $tmp)) { Remove-Item $tmp -Force }
+    }
+    if ($HasCurl) {
+        try {
+            if (Test-CancelRequested) { throw '__CANCEL_REQUESTED__' }
+            if (Test-PauseRequested)  { throw '__PAUSE_REQUESTED__' }
+            if (Test-Path $tmp) { Remove-Item $tmp -Force }
+            Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'download' "Скачивание $fName" 0 $script:CurrentToolExpectedMb 0 25 $script:LastErrorMsg
+            Invoke-WebRequest -Uri $url -OutFile $tmp -UserAgent $UA -UseBasicParsing -TimeoutSec 120
+            if ((Get-Item $tmp).Length -ge 10KB -and -not (Test-IsHtml $tmp)) {
+                Move-Item $tmp $outFile -Force
+                return
+            }
+            if (Test-Path $tmp) { Remove-Item $tmp -Force }
+        } catch {
+            if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+            if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
+        }
     }
     throw $lastErr
 }
@@ -698,15 +723,24 @@ function Get-ScrapedLink($page, $pattern, $base) {
     $cookieFile = Join-Path $env:TEMP 'ServiceUSB-cookies.txt'
     $found = @()
     foreach ($agent in @($UA, 'Wget/1.21.4')) {
+        $html = ''
         if ($HasCurl) {
-            $cArgs = @('-sL', '-A', $agent, '--connect-timeout', '25', '-c', $cookieFile, '-b', $cookieFile)
-            if ($HasSchannelCurl) { $cArgs += '--ssl-no-revoke' }
-            $cArgs += $page
-            $html = (& curl.exe @cArgs) -join "`n"
-        } else {
-            $html = (Invoke-WebRequest -Uri $page -UserAgent $agent -UseBasicParsing).Content
+            foreach ($useHttp11 in @($false, $true)) {
+                $cArgs = @('-sL', '-A', $agent, '--connect-timeout', '25', '-c', $cookieFile, '-b', $cookieFile)
+                if ($HasSchannelCurl) { $cArgs += '--ssl-no-revoke' }
+                if ($useHttp11) { $cArgs += '--http1.1' }
+                $cArgs += $page
+                $html = (& curl.exe @cArgs 2>$null) -join "`n"
+                $found = @([regex]::Matches($html, $pattern) | ForEach-Object { $_.Value } | Select-Object -Unique)
+                if ($found.Count -gt 0) { break }
+            }
         }
-        $found = @([regex]::Matches($html, $pattern) | ForEach-Object { $_.Value } | Select-Object -Unique)
+        if ($found.Count -eq 0) {
+            try {
+                $html = (Invoke-WebRequest -Uri $page -UserAgent $agent -TimeoutSec 25 -UseBasicParsing).Content
+                $found = @([regex]::Matches($html, $pattern) | ForEach-Object { $_.Value } | Select-Object -Unique)
+            } catch {}
+        }
         if ($found.Count -gt 0) { break }
     }
     if ($found.Count -eq 0) { throw 'ссылка не найдена (возможна CAPTCHA или редизайн сайта)' }
@@ -738,8 +772,23 @@ function Test-UrlHeadOk($testUrl) {
             if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
             $hArgs += $testUrl
             $hdr = (& curl.exe @hArgs 2>$null) -join "`n"
-            if ($LASTEXITCODE -eq 0 -and $hdr -match 'HTTP/\S+\s+200' -and $hdr -notmatch '(?im)^content-type:\s*text/html') {
-                return $true
+            $blocks = @($hdr -split '(?:\r?\n){2,}' | Where-Object { $_ -match 'HTTP/\S+\s+\d{3}' })
+            if ($blocks.Count -gt 0) {
+                $lastBlock = $blocks[$blocks.Count - 1]
+                if ($lastBlock -match 'HTTP/\S+\s+(?:200|206)' -and $lastBlock -notmatch '(?im)^content-type:\s*text/html') {
+                    return $true
+                }
+            }
+            $rArgs = @('-sL', '--max-time', '15', '-A', 'Wget/1.21.4', '--range', '0-0', '-D', '-', '-o', 'NUL')
+            if ($HasSchannelCurl) { $rArgs += '--ssl-no-revoke' }
+            $rArgs += $testUrl
+            $hdr2 = (& curl.exe @rArgs 2>$null) -join "`n"
+            $blocks2 = @($hdr2 -split '(?:\r?\n){2,}' | Where-Object { $_ -match 'HTTP/\S+\s+\d{3}' })
+            if ($blocks2.Count -gt 0) {
+                $lastBlock2 = $blocks2[$blocks2.Count - 1]
+                if ($lastBlock2 -match 'HTTP/\S+\s+(?:200|206)' -and $lastBlock2 -notmatch '(?im)^content-type:\s*text/html') {
+                    return $true
+                }
             }
             return $false
         }
@@ -786,12 +835,12 @@ function Get-FidoWindowsUrl($winVer, $lang) {
         if ($lang -match 'Russian|ru') {
             $candidates += 'https://archive.org/download/Win11_24H2_Russian_x64/Win11_24H2_Russian_x64.iso'
         }
-        $candidates += 'https://dl.bobpony.com/windows/11/en-us_windows_11_consumer_editions_version_24h2_x64_dvd_1d57d50f.iso'
+        $candidates += 'https://archive.org/download/Win11_24H2_English_x64/Win11_24H2_English_x64.iso'
     } else {
         if ($lang -match 'Russian|ru') {
             $candidates += 'https://archive.org/download/ru-ru_windows_10_consumer_editions_version_22h2_updated_june_2023_x64_dvd_4ed7dac5/ru-ru_windows_10_consumer_editions_version_22h2_updated_june_2023_x64_dvd_4ed7dac5.iso'
         }
-        $candidates += 'https://dl.bobpony.com/windows/10/en-us_windows_10_consumer_editions_version_22h2_updated_oct_2023_x64_dvd_d3c16c7b.iso'
+        $candidates += 'https://archive.org/download/win-10-22-h-2-english-x-64/Win10_22H2_English_x64.iso'
     }
 
     # Динамический поиск актуального ISO в каталоге archive.org
@@ -827,7 +876,7 @@ function Resolve-MajorGeeksUrl($mgDetailsPage) {
     if (-not $mir.Success) { throw "не найдена ссылка зеркала MajorGeeks на $mgDetailsPage" }
     $mirrorPageUrl = 'https://www.majorgeeks.com/' + $mir.Value.TrimStart('/')
     $mirHtml = if ($HasCurl) { Invoke-CurlText $mirrorPageUrl $UA $mgDetailsPage } else { (Invoke-WebRequest -Uri $mirrorPageUrl -UserAgent $UA -Headers @{ Referer = $mgDetailsPage } -UseBasicParsing).Content }
-    $dlMatch = [regex]::Match($mirHtml, 'https?://files\d+\.majorgeeks\.com/[^"''<>\s]+?\.(?:exe|zip|rar|7z|iso)')
+    $dlMatch = [regex]::Match($mirHtml, 'https?://files\d+\.majorgeeks\.com/[^"''<>\r\n]+?\.(?:exe|zip|rar|7z|iso)')
     if (-not $dlMatch.Success) { throw "не найдена прямая файловая ссылка на $mirrorPageUrl" }
     $rawUrl = $dlMatch.Value.Trim()
     $fname = [IO.Path]::GetFileName(($rawUrl -split '\?')[0])
@@ -1030,6 +1079,20 @@ function Invoke-OfficeOfflineDownload($productId, $channel, $destDir, $toolName)
 "@
     $xmlContent | Set-Content $xmlPath -Encoding UTF8
 
+    $dlXmlPath = Join-Path $destDir 'download-odt.xml'
+    $dlXmlContent = @"
+<Configuration>
+  <Add SourcePath="$destDir" OfficeClientEdition="64" Channel="$channel">
+    <Product ID="$productId">
+      <Language ID="ru-ru" />
+    </Product>
+  </Add>
+  <Display Level="None" AcceptEULA="TRUE" />
+  <Property Name="AUTOACTIVATE" Value="0" />
+</Configuration>
+"@
+    $dlXmlContent | Set-Content $dlXmlPath -Encoding UTF8
+
     $cmdPath = Join-Path $destDir 'Установить_Офлайн.cmd'
     $cmdBody = @(
         '@echo off',
@@ -1043,8 +1106,15 @@ function Invoke-OfficeOfflineDownload($productId, $channel, $destDir, $toolName)
     Write-Utf8NoBom $cmdPath $cmdBody
 
     Say "  Скачиваю полный офлайн-пакет $toolName ($productId / $channel) через ODT..." 'Yellow'
-    $code = Invoke-ProcessWithPause $localSetup @('/download', $xmlPath) $destDir 'install' "Офлайн-кэш $toolName (ODT)"
-    if ($code -ne 0) { throw "Office ODT setup.exe /download завершился с кодом $code" }
+    try {
+        $code = Invoke-ProcessWithPause $localSetup @('/download', $dlXmlPath) $destDir 'install' "Офлайн-кэш $toolName (ODT)" '' $destDir
+        if ($code -ne 0) { throw "Office ODT setup.exe /download завершился с кодом $code" }
+        if (-not (Test-Path (Join-Path $destDir 'Office\Data'))) {
+            throw "Папка Office\Data не создана в $destDir после загрузки ODT"
+        }
+    } finally {
+        Remove-Item $dlXmlPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # ---------- Проверка сохранённой паузы (чекпоинта) ----------
@@ -1430,6 +1500,25 @@ if ($script:PauseRequested) {
 }
 
 # ---------- Автоподкачка драйверпаков SDI / SDIO ----------
+function Expand-DriverMaskList($rawMasks) {
+    $expanded = @()
+    foreach ($m in @($rawMasks)) {
+        if ([string]::IsNullOrWhiteSpace($m)) { continue }
+        $expanded += $m
+        switch ($m) {
+            'DP_LAN'         { $expanded += 'DP_Net' }
+            'DP_WLAN-WiFi'   { $expanded += 'DP_Net' }
+            'DP_Chipset'     { $expanded += 'DP_System' }
+            'DP_MassStorage' { $expanded += @('DP_HDC', 'DP_SCSIAdapter') }
+            'DP_xUSB'        { $expanded += @('DP_USB', 'DP_zUSB3') }
+            'DP_Bluetooth'   { $expanded += 'DP_wBluetooth' }
+            'DP_Sound'       { $expanded += @('DP_Sounds', 'DP_Media', 'DP_APO') }
+            'DP_Video'       { $expanded += @('DP_Videos', 'DP_Display') }
+        }
+    }
+    return @($expanded | Select-Object -Unique)
+}
+
 function Invoke-DriverPackAutomation($targetRoot) {
     $dpCfg = $cfg.driver_packs
     $preset = if ($dpCfg -and $dpCfg.preset) { $dpCfg.preset } else { '__DRIVER_PRESET__' }
@@ -1448,82 +1537,151 @@ function Invoke-DriverPackAutomation($targetRoot) {
 
     $appDir = $targetExe.DirectoryName
     $isSdio = ($targetExe.Name -match '^SDIO')
+    $script:CurrentToolName = "Драйверпаки ($($targetExe.Name))"
+    $script:CurrentDoneCount = $tools.Count
+    $script:TotalToolsCount  = $tools.Count
+    $script:CurrentToolExpectedMb = switch ($preset) {
+        'indexes_only'      { 120 }
+        'network_essential' { 4500 }
+        'missing_this_pc'   { 1500 }
+        'full'              { 42000 }
+        default             { 3500 }
+    }
     Title "Автоподкачка драйверпаков ($($targetExe.Name), пресет: $preset)"
-    Write-GuiStatus $targetRoot 92 "Драйверпаки $($targetExe.Name)" $tools.Count $tools.Count 'running'
+    Write-GuiStatus $targetRoot 92 $script:CurrentToolName $tools.Count $tools.Count 'running' 'drivers' "Подготовка драйверпаков ($preset)" 0 $script:CurrentToolExpectedMb 0 5 $script:LastErrorMsg
 
     try {
-        if ($preset -eq 'indexes_only') {
-            if ($isSdio) {
-                $scriptPath = Join-Path $appDir 'sdio_auto_indexes.txt'
-                @('init', 'checkupdates', 'get indexes') | Set-Content $scriptPath -Encoding ASCII
-                Start-Process $targetExe.FullName -ArgumentList @('-nogui', '-nolicense', "-script:$scriptPath") -WorkingDirectory $appDir -Wait
-            } else {
-                Start-Process $targetExe.FullName -ArgumentList @('-nogui', '-license', '-checkupdates', '-autoclose') -WorkingDirectory $appDir -Wait
-            }
-            Say '  Индексы драйверов обновлены автоматически.' 'Green'
-            return
-        }
-
         if ($preset -eq 'missing_this_pc') {
-            $argsList = if ($isSdio) { @('-nogui', '-nolicense', '-autoupdate', '-activetorrent:2', '-autoclose') } else { @('-nogui', '-license', '-autoupdate', '-autoclose') }
-            Start-Process $targetExe.FullName -ArgumentList $argsList -WorkingDirectory $appDir -Wait
+            if ($isSdio) {
+                $missScript = Join-Path $appDir 'sdio_auto_missing.txt'
+                @('init', 'activetorrent 1', 'checkupdates', 'get indexes', 'get driverpacks missing') | Set-Content $missScript -Encoding ASCII
+                [void](Invoke-ProcessWithPause $targetExe.FullName @('-nogui', '-nolicense', "-script:$missScript") $appDir 'drivers' 'Скачивание драйверов для этого ПК' '' $appDir)
+            } else {
+                [void](Invoke-ProcessWithPause $targetExe.FullName @('-nogui', '-license', '-autoupdate', '-autoclose') $appDir 'drivers' 'Скачивание драйверов для этого ПК' '' $appDir)
+            }
             Say '  Недостающие драйверпаки для текущего ПК загружены.' 'Green'
             return
         }
 
-        if ($preset -eq 'network_essential' -or $preset -eq 'custom') {
-            $masks = @()
-            if ($dpCfg -and $dpCfg.masks) { $masks = @($dpCfg.masks) }
-            if ($masks.Count -eq 0) { $masks = @('DP_LAN', 'DP_WLAN-WiFi', 'DP_Chipset', 'DP_MassStorage', 'DP_xUSB') }
+        $aria2 = Ensure-Aria2
+        $torrentDir = Join-Path $appDir 'torrent'
+        New-Item -ItemType Directory $torrentDir -Force | Out-Null
 
-            $aria2 = Ensure-Aria2
-            $torrentFile = Get-ChildItem $appDir -Recurse -Filter '*.torrent' -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $torrentFile -and $isSdio) {
-                $idxScript = Join-Path $appDir 'sdio_auto_indexes.txt'
-                @('init', 'checkupdates', 'get indexes') | Set-Content $idxScript -Encoding ASCII
-                Start-Process $targetExe.FullName -ArgumentList @('-nogui', '-nolicense', "-script:$idxScript") -WorkingDirectory $appDir -Wait
-                $torrentFile = Get-ChildItem $appDir -Recurse -Filter '*.torrent' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $torrentFile = Get-ChildItem $appDir -Recurse -Filter '*.torrent' -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
+        if ($torrentFile -and (((Get-Date) - $torrentFile.LastWriteTime).TotalDays -gt 7 -or $torrentFile.Length -lt 20KB)) {
+            $torrentFile = $null
+        }
+        if (-not $torrentFile) {
+            $torrentSources = if ($isSdio) {
+                @(
+                    @{ Url = 'https://www.snappy-driver-installer.org/downloads/SDIO_Update.torrent'; Name = 'SDIO_Update.torrent' },
+                    @{ Url = 'https://www.snappy-driver-installer.org/downloads/Drivers.torrent'; Name = 'Drivers.torrent' },
+                    @{ Url = 'https://sdi-tool.org/SDI_Update.torrent'; Name = 'SDI_Update.torrent' }
+                )
+            } else {
+                @(
+                    @{ Url = 'https://sdi-tool.org/SDI_Update.torrent'; Name = 'SDI_Update.torrent' },
+                    @{ Url = 'https://www.snappy-driver-installer.org/downloads/SDIO_Update.torrent'; Name = 'SDIO_Update.torrent' }
+                )
             }
-
-            if ($torrentFile) {
-                $listing = & $aria2 --show-files $torrentFile.FullName
-                $maskRegex = ($masks | ForEach-Object { [regex]::Escape($_) }) -join '|'
-                $selectedIndices = @()
-                foreach ($line in $listing) {
-                    if ($line -match '^\s*(\d+)\|(.+)$') {
-                        $idx = $Matches[1]
-                        $fname = $Matches[2]
-                        if ($fname -match "($maskRegex|indexes/)") {
-                            $selectedIndices += $idx
-                        }
+            foreach ($ts in $torrentSources) {
+                try {
+                    $tOut = Join-Path $torrentDir $ts.Name
+                    Say "  Скачиваю торрент-индекс $($ts.Name)..." 'DarkCyan'
+                    Get-WebFile $ts.Url $tOut
+                    if ((Test-Path $tOut) -and (Get-Item $tOut).Length -gt 20KB) {
+                        $torrentFile = Get-Item $tOut
+                        break
                     }
-                }
-                if ($selectedIndices.Count -gt 0) {
-                    $selArg = $selectedIndices -join ','
-                    Say "  Выборочная загрузка паков ($($masks -join ', ')) через aria2c..." 'Cyan'
-                    $dArgs = @("--dir=$appDir", "--select-file=$selArg", '--seed-time=0', '--continue=true', "--max-connection-per-server=$ParallelStreams", '--console-log-level=warn', $torrentFile.FullName)
-                    Invoke-ProcessWithPause $aria2 $dArgs | Out-Null
-                    Say '  Выбранные драйверпаки загружены.' 'Green'
-                    return
-                }
+                } catch {}
             }
-
-            Say '  Торрент-индекс ещё не создан — запускаю фоновое обновление через встроенный движок...' 'Yellow'
-            $fbArgs = if ($isSdio) { @('-nogui', '-nolicense', '-autoupdate', '-activetorrent:2', '-autoclose') } else { @('-nogui', '-license', '-autoupdate', '-autoclose') }
-            Start-Process $targetExe.FullName -ArgumentList $fbArgs -WorkingDirectory $appDir -Wait
-            return
         }
 
-        if ($preset -eq 'full') {
-            Say '  Загружается полный офлайн-пак драйверов (~42 ГБ)...' 'Yellow'
-            if ($isSdio) {
-                $fullScript = Join-Path $appDir 'sdio_auto_full.txt'
-                @('init', 'checkupdates', 'get indexes', 'get driverpacks all') | Set-Content $fullScript -Encoding ASCII
-                Start-Process $targetExe.FullName -ArgumentList @('-nogui', '-nolicense', "-script:$fullScript") -WorkingDirectory $appDir -Wait
-            } else {
-                Start-Process $targetExe.FullName -ArgumentList @('-nogui', '-license', '-autoupdate', '-autoclose') -WorkingDirectory $appDir -Wait
+        if ($torrentFile) {
+            $rawMasks = @()
+            if ($dpCfg -and $dpCfg.masks) { $rawMasks = @($dpCfg.masks) }
+            if ($rawMasks.Count -eq 0) { $rawMasks = @('DP_LAN', 'DP_WLAN-WiFi', 'DP_Chipset', 'DP_MassStorage', 'DP_xUSB') }
+            $masks = Expand-DriverMaskList $rawMasks
+            $maskRegex = ($masks | ForEach-Object { [regex]::Escape($_) }) -join '|'
+
+            $listing = & $aria2 --show-files $torrentFile.FullName
+            $selectedIndices = @()
+            $indexOutArgs = @()
+            foreach ($line in $listing) {
+                if ($line -match '^\s*(\d+)\|(.+)$') {
+                    $idx = $Matches[1]
+                    $rawPath = ($Matches[2].Trim() -replace '\\', '/')
+                    if ($rawPath -match '(^|/)\.pad(/|$)') { continue }
+
+                    $take = $false
+                    if ($preset -eq 'indexes_only') {
+                        $take = ($rawPath -match '(?i)(?:indexes|index)/.*\.bin$')
+                    } elseif ($preset -eq 'full') {
+                        $take = ($rawPath -match '(?i)\.(7z|bin)$')
+                    } else {
+                        $take = ($rawPath -match '(?i)(?:indexes|index)/.*\.bin$') -or ($rawPath -match "($maskRegex)")
+                    }
+
+                    if ($take) {
+                        $selectedIndices += $idx
+                        $cleanRel = $rawPath -replace '^(?:SDIO_Update|SDI)/', ''
+                        $indexOutArgs += "--index-out=$idx=$cleanRel"
+                    }
+                }
             }
-            Say '  Полный пак драйверов загружен.' 'Green'
+
+            if ($selectedIndices.Count -gt 0) {
+                $selArg = $selectedIndices -join ','
+                $stageTitle = switch ($preset) {
+                    'indexes_only' { 'Индексы драйверпаков (aria2c)' }
+                    'full'         { 'Полный пак драйверов (~42 ГБ, aria2c)' }
+                    default        { "Драйверпаки ($($rawMasks -join ', '))" }
+                }
+                Say "  Загрузка через aria2c: выбрано файлов — $($selectedIndices.Count)..." 'Cyan'
+                $dArgs = @("--dir=$appDir", "--select-file=$selArg", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--continue=true', "--max-connection-per-server=$ParallelStreams", '--console-log-level=warn')
+                if ($indexOutArgs.Count -le 180) {
+                    $dArgs += $indexOutArgs
+                }
+                $dArgs += $torrentFile.FullName
+                $aCode = Invoke-ProcessWithPause $aria2 $dArgs $appDir 'drivers' $stageTitle '' $appDir
+
+                # Если полный пак качался без --index-out и создал подпапку SDIO_Update/SDI — раскладываем в корень $appDir
+                foreach ($subRoot in @('SDIO_Update', 'SDI')) {
+                    $subPath = Join-Path $appDir $subRoot
+                    if (Test-Path $subPath) {
+                        Get-ChildItem $subPath -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                            $destSub = Join-Path $appDir $_.Name
+                            if ($_.PSIsContainer) {
+                                New-Item -ItemType Directory $destSub -Force | Out-Null
+                                Copy-Item (Join-Path $_.FullName '*') $destSub -Recurse -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+                        Remove-Item $subPath -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                }
+
+                if ($aCode -eq 0) {
+                    Say '  Драйверпаки и индексы успешно загружены.' 'Green'
+                    return
+                }
+                Say "  aria2c вернул код $aCode — пробую резервный движок оболочки..." 'Yellow'
+            }
+        }
+
+        Say '  Торрент-загрузка не сработала — запускаю встроенный движок SDIO/SDI...' 'Yellow'
+        if ($isSdio) {
+            $fbScript = Join-Path $appDir 'sdio_auto_fallback.txt'
+            $fbLines = if ($preset -eq 'full') {
+                @('init', 'activetorrent 1', 'checkupdates', 'get indexes', 'get driverpacks all')
+            } elseif ($preset -eq 'indexes_only') {
+                @('init', 'activetorrent 1', 'checkupdates', 'get indexes')
+            } else {
+                @('init', 'activetorrent 1', 'checkupdates', 'get indexes', 'get driverpacks network')
+            }
+            $fbLines | Set-Content $fbScript -Encoding ASCII
+            [void](Invoke-ProcessWithPause $targetExe.FullName @('-nogui', '-nolicense', "-script:$fbScript") $appDir 'drivers' "Драйверпаки ($($targetExe.Name))" '' $appDir)
+        } else {
+            [void](Invoke-ProcessWithPause $targetExe.FullName @('-nogui', '-license', '-autoupdate', '-autoclose') $appDir 'drivers' "Драйверпаки ($($targetExe.Name))" '' $appDir)
         }
     } catch {
         if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') {

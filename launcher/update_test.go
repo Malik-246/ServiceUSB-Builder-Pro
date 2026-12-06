@@ -175,3 +175,65 @@ func TestRotateLogIfNeeded(t *testing.T) {
 		t.Fatalf("expected active log to be moved")
 	}
 }
+
+func TestMergeToolsJsonPreservesUserStateAndUpdatesUrls(t *testing.T) {
+	existing := []byte(`{
+  "ninite_apps": "chrome-7zip",
+  "refresh_days": 14,
+  "driver_packs": {"preset": "full"},
+  "updates": {"app_version": "2.0.0", "github_repo": "Custom/Repo", "auto_check": false},
+  "tools": [
+    {"name": "SDI Classic", "enabled": false, "type": "scrape", "page": "https://old.example/"},
+    {"name": "MyCustomTool", "enabled": true, "type": "direct", "url": "https://custom.example/a.exe"}
+  ]
+}`)
+	incoming := []byte(`{
+  "ninite_apps": "chrome-firefox",
+  "refresh_days": 7,
+  "driver_packs": {"preset": "network_essential"},
+  "updates": {"app_version": "2.1.50", "github_repo": "Malik-246/ServiceUSB-Builder-Pro", "auto_check": true},
+  "tools": [
+    {"name": "SDI Classic", "enabled": true, "type": "scrape", "page": "https://sdi-tool.org/download/", "regex": "DriverOff"},
+    {"name": "AIDA64", "enabled": true, "type": "scrape", "winget_id": "FinalWire.AIDA64.Extreme"}
+  ]
+}`)
+
+	mergedBytes := mergeToolsJson(existing, incoming)
+	var out struct {
+		NiniteApps  string         `json:"ninite_apps"`
+		RefreshDays int            `json:"refresh_days"`
+		DriverPacks map[string]any `json:"driver_packs"`
+		Updates     struct {
+			AppVersion string `json:"app_version"`
+			GithubRepo string `json:"github_repo"`
+			AutoCheck  bool   `json:"auto_check"`
+		} `json:"updates"`
+		Tools []struct {
+			Name     string `json:"name"`
+			Enabled  bool   `json:"enabled"`
+			Page     string `json:"page"`
+			WingetID string `json:"winget_id"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(mergedBytes, &out); err != nil {
+		t.Fatalf("unmarshal merged tools.json: %v", err)
+	}
+	if out.NiniteApps != "chrome-7zip" || out.RefreshDays != 14 {
+		t.Fatalf("user preferences not preserved: %+v", out)
+	}
+	if out.Updates.AppVersion != "2.1.50" || out.Updates.GithubRepo != "Custom/Repo" || out.Updates.AutoCheck {
+		t.Fatalf("unexpected updates merge: %+v", out.Updates)
+	}
+	if len(out.Tools) != 3 {
+		t.Fatalf("expected 3 merged tools (2 catalog + 1 custom), got %d", len(out.Tools))
+	}
+	if out.Tools[0].Name != "SDI Classic" || out.Tools[0].Enabled || out.Tools[0].Page != "https://sdi-tool.org/download/" {
+		t.Fatalf("SDI Classic merge failed: %+v", out.Tools[0])
+	}
+	if out.Tools[1].Name != "AIDA64" || !out.Tools[1].Enabled || out.Tools[1].WingetID != "FinalWire.AIDA64.Extreme" {
+		t.Fatalf("AIDA64 addition failed: %+v", out.Tools[1])
+	}
+	if out.Tools[2].Name != "MyCustomTool" || !out.Tools[2].Enabled {
+		t.Fatalf("custom tool not preserved: %+v", out.Tools[2])
+	}
+}

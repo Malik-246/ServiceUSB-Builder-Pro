@@ -174,6 +174,22 @@ describe('scriptGenerator', () => {
     assert.match(bundle.buildPs1, /PlatformArch x64/);
     assert.match(bundle.guiPs1, /ElpStageHalo/);
     assert.match(bundle.guiPs1, /ElpHaloScale/);
+    assert.match(bundle.guiPs1, /Width="176" Height="176"/);
+    assert.match(bundle.guiPs1, /ElpStageHalo" Width="8" Height="8"/);
+    assert.match(bundle.buildPs1, /\$workingDir = ''/);
+    assert.match(bundle.buildPs1, /download-odt\.xml/);
+    assert.match(bundle.buildPs1, /SourcePath="\$destDir"/);
+    assert.match(bundle.buildPs1, /SDIO_Update\.torrent/);
+    assert.match(bundle.buildPs1, /SDI_Update\.torrent/);
+    assert.match(bundle.buildPs1, /Expand-DriverMaskList/);
+    assert.match(bundle.buildPs1, /DP_Net/);
+    assert.match(bundle.buildPs1, /DP_System/);
+    assert.match(bundle.buildPs1, /--index-out=/);
+    assert.match(bundle.buildPs1, /\$blocks = @\(\$hdr -split/);
+    assert.match(bundle.buildPs1, /\[\^"''<>\\r\\n\]\+\?/);
+    assert.match(bundle.toolsJson, /FinalWire\.AIDA64\.Extreme/);
+    assert.match(bundle.toolsJson, /driveroff/);
+    assert.ok(!bundle.buildPs1.includes('dl.bobpony.com'));
   });
 });
 

@@ -67,7 +67,7 @@ func main() {
 	prevEmbedded, _ := os.ReadFile(embeddedMarkerPath)
 	_, guiErr := os.Stat(filepath.Join(dir, "ServiceUSB-GUI.ps1"))
 	if guiErr != nil || (buildID != "dev" && strings.TrimSpace(string(prevEmbedded)) != buildID) {
-		if err := extractEmbedded(dir); err != nil {
+		if err := extractEmbedded(dir, cfg.OverwriteConfig); err != nil {
 			message("ServiceUSB Builder PRO", "Не удалось распаковать файлы в\n"+dir+"\n\n"+err.Error())
 			os.Exit(1)
 		}
@@ -138,7 +138,7 @@ func main() {
 	}
 }
 
-func extractEmbedded(dir string) error {
+func extractEmbedded(dir string, overwriteConfig bool) error {
 	var unpacked []string
 	err := fs.WalkDir(payload, "payload", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() || d.Name() == ".gitkeep" {
@@ -152,7 +152,14 @@ func extractEmbedded(dir string) error {
 		if readErr != nil {
 			return readErr
 		}
-		if writeErr := writeFile(filepath.Join(dir, filepath.FromSlash(rel)), data, rel == "tools.json"); writeErr != nil {
+		dstPath := filepath.Join(dir, filepath.FromSlash(rel))
+		var writeErr error
+		if rel == "tools.json" {
+			writeErr = writeMergedToolsJson(dstPath, data, overwriteConfig)
+		} else {
+			writeErr = writeFile(dstPath, data, false)
+		}
+		if writeErr != nil {
 			return writeErr
 		}
 		unpacked = append(unpacked, rel)

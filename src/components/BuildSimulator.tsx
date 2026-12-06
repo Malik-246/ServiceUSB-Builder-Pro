@@ -966,9 +966,9 @@ export function BuildSimulator({
             <div className="mt-3 rounded-xl border border-sky-400/25 bg-slate-950/55 p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="relative flex h-3 w-3 shrink-0 items-center justify-center">
+                  <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
                     {running && (
-                      <span className="animate-dot-halo absolute inset-0 m-auto h-2 w-2 origin-center rounded-full bg-sky-400" />
+                      <span className="animate-dot-halo absolute h-2 w-2 origin-center rounded-full bg-sky-400" />
                     )}
                     <span
                       className={`relative h-2 w-2 rounded-full ${

@@ -991,13 +991,13 @@ try {
                     <Border Grid.Row="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="22,18">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="176"/>
+                                <ColumnDefinition Width="186"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Grid Grid.Column="0" Width="150" Height="150" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                <Ellipse Width="150" Height="150" Stroke="#1B2B52" StrokeThickness="12"/>
-                                <Path x:Name="RingArc" Width="150" Height="150" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="None" Stroke="#38BDF8" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                <Ellipse x:Name="RingSpin" Width="172" Height="172" Stroke="#7DD3FC" StrokeThickness="2.4" StrokeDashArray="0.6 9" StrokeDashCap="Round" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                            <Grid Grid.Column="0" Width="176" Height="176" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse Width="150" Height="150" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#1B2B52" StrokeThickness="12"/>
+                                <Path x:Name="RingArc" Width="150" Height="150" HorizontalAlignment="Center" VerticalAlignment="Center" Stretch="None" Stroke="#38BDF8" StrokeThickness="12" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Ellipse x:Name="RingSpin" Width="172" Height="172" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#7DD3FC" StrokeThickness="2.4" StrokeDashArray="0.4 7.0" StrokeDashCap="Round" Opacity="0" RenderTransformOrigin="0.5,0.5">
                                     <Ellipse.RenderTransform>
                                         <RotateTransform x:Name="RingSpinRot" Angle="0"/>
                                     </Ellipse.RenderTransform>
@@ -1011,8 +1011,8 @@ try {
                             <StackPanel x:Name="BrdCurrentOp" Grid.Column="1" VerticalAlignment="Center">
                                 <DockPanel LastChildFill="True">
                                     <TextBlock x:Name="LblItemPct" DockPanel.Dock="Right" Text="0%" FontSize="18" FontWeight="Bold" Foreground="#7DD3FC" Margin="10,0,0,0" VerticalAlignment="Center"/>
-                                    <Grid DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,9,0" VerticalAlignment="Center">
-                                        <Ellipse x:Name="ElpStageHalo" Width="10" Height="10" Fill="#38BDF8" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                    <Grid DockPanel.Dock="Left" Width="20" Height="20" Margin="0,0,8,0" VerticalAlignment="Center">
+                                        <Ellipse x:Name="ElpStageHalo" Width="8" Height="8" Fill="#38BDF8" Opacity="0" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
                                             <Ellipse.RenderTransform>
                                                 <ScaleTransform x:Name="ElpHaloScale" ScaleX="1" ScaleY="1"/>
                                             </Ellipse.RenderTransform>
@@ -1453,7 +1453,7 @@ try {
 
                 if ($ElpHaloScale -ne $null) {
                     $scaleAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
-                    $scaleAnim.From = 0.85; $scaleAnim.To = 1.85
+                    $scaleAnim.From = 1.0; $scaleAnim.To = 2.0
                     $scaleAnim.Duration = $haloDur
                     $scaleAnim.EasingFunction = $haloEase
                     $scaleAnim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
