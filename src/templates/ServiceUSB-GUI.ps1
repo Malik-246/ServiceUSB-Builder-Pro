@@ -983,12 +983,12 @@ try {
                     </Grid.RenderTransform>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="*" MinHeight="142"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
                     <!-- HERO: кольцо общего прогресса + текущий модуль -->
-                    <Border Grid.Row="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="22,18">
+                    <Border Grid.Row="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="20,14">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="186"/>
@@ -1058,8 +1058,8 @@ try {
                                     </Border>
                                 </Grid>
                                 <TextBlock x:Name="LblProgressTask" Text="При паузе все .part/.aria2 файлы сохраняются." FontSize="11" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" Margin="0,9,0,0"/>
-                                <Border x:Name="BrdBuildError" Visibility="Collapsed" Background="#90450A0A" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="9,6" Margin="0,8,0,0">
-                                    <TextBlock x:Name="LblBuildError" Text="" FontSize="11" Foreground="#FECACA" TextWrapping="Wrap" MaxHeight="48"/>
+                                <Border x:Name="BrdBuildError" Visibility="Collapsed" Background="#90450A0A" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="8" Padding="9,5" Margin="0,6,0,0">
+                                    <TextBlock x:Name="LblBuildError" Text="" FontSize="11" Foreground="#FECACA" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="36"/>
                                 </Border>
                                 <ProgressBar x:Name="PrgBuild" Visibility="Collapsed" Height="4" Minimum="0" Maximum="100" Value="0"/>
                             </StackPanel>
@@ -1067,12 +1067,12 @@ try {
                     </Border>
 
                     <!-- ГРАФИКИ: сеть и запись на диск -->
-                    <Grid Grid.Row="1" Margin="0,12,0,0">
+                    <Grid Grid.Row="1" Margin="0,10,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16,12" Margin="0,0,6,0">
+                        <Border Grid.Column="0" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="14,10" Margin="0,0,6,0">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -1080,27 +1080,39 @@ try {
                                 </Grid.RowDefinitions>
                                 <DockPanel Grid.Row="0" LastChildFill="False">
                                     <StackPanel DockPanel.Dock="Left">
-                                        <TextBlock Text="Загрузка из сети" FontSize="12.5" FontWeight="SemiBold" Foreground="#94A3B8"/>
-                                        <TextBlock x:Name="LblNetNow" Text="0.0 МБ/с" FontSize="24" FontWeight="Bold" Foreground="#22D3EE"/>
+                                        <TextBlock Text="Загрузка из сети" FontSize="12" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock x:Name="LblNetNow" Text="0.0 МБ/с" FontSize="22" FontWeight="Bold" Foreground="#22D3EE"/>
                                     </StackPanel>
                                     <TextBlock x:Name="LblNetPeak" DockPanel.Dock="Right" Text="пик 0.0" FontSize="11" Foreground="#64748B" VerticalAlignment="Top" Margin="0,3,0,0"/>
                                 </DockPanel>
-                                <Border Grid.Row="1" Margin="0,8,0,0" Background="#700B162C" CornerRadius="10" ClipToBounds="True">
-                                    <Canvas x:Name="CnvNet" MinHeight="80" ClipToBounds="True">
-                                        <Polygon x:Name="PolyNetFill">
-                                            <Polygon.Fill>
-                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                    <GradientStop Color="#6622D3EE" Offset="0"/>
-                                                    <GradientStop Color="#0022D3EE" Offset="1"/>
-                                                </LinearGradientBrush>
-                                            </Polygon.Fill>
-                                        </Polygon>
-                                        <Polyline x:Name="PolyNetLine" Stroke="#22D3EE" StrokeThickness="2" StrokeLineJoin="Round"/>
-                                    </Canvas>
+                                <Border Grid.Row="1" Margin="0,6,0,0" MinHeight="64" Background="#85081122" BorderBrush="#203559" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
+                                    <Grid>
+                                        <Grid IsHitTestVisible="False" Margin="0,6,0,4">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*"/>
+                                                <RowDefinition Height="*"/>
+                                                <RowDefinition Height="*"/>
+                                            </Grid.RowDefinitions>
+                                            <Border Grid.Row="0" BorderBrush="#1A38BDF8" BorderThickness="0,1,0,0"/>
+                                            <Border Grid.Row="1" BorderBrush="#1438BDF8" BorderThickness="0,1,0,0"/>
+                                            <Border Grid.Row="2" BorderBrush="#1A38BDF8" BorderThickness="0,1,0,1"/>
+                                        </Grid>
+                                        <Canvas x:Name="CnvNet" ClipToBounds="True">
+                                            <Polygon x:Name="PolyNetFill">
+                                                <Polygon.Fill>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                        <GradientStop Color="#6622D3EE" Offset="0"/>
+                                                        <GradientStop Color="#0522D3EE" Offset="1"/>
+                                                    </LinearGradientBrush>
+                                                </Polygon.Fill>
+                                            </Polygon>
+                                            <Polyline x:Name="PolyNetLine" Stroke="#22D3EE" StrokeThickness="2" StrokeLineJoin="Round"/>
+                                        </Canvas>
+                                    </Grid>
                                 </Border>
                             </Grid>
                         </Border>
-                        <Border Grid.Column="1" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="16,12" Margin="6,0,0,0">
+                        <Border Grid.Column="1" Background="#B8101C36" BorderBrush="#385684" BorderThickness="1" CornerRadius="16" Padding="14,10" Margin="6,0,0,0">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
@@ -1108,32 +1120,44 @@ try {
                                 </Grid.RowDefinitions>
                                 <DockPanel Grid.Row="0" LastChildFill="False">
                                     <StackPanel DockPanel.Dock="Left">
-                                        <TextBlock x:Name="LblDiskTitle" Text="Запись на диск / флешку" FontSize="12.5" FontWeight="SemiBold" Foreground="#94A3B8"/>
-                                        <TextBlock x:Name="LblDiskNow" Text="0.0 МБ/с" FontSize="24" FontWeight="Bold" Foreground="#34D399"/>
+                                        <TextBlock x:Name="LblDiskTitle" Text="Запись на диск / флешку" FontSize="12" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                        <TextBlock x:Name="LblDiskNow" Text="0.0 МБ/с" FontSize="22" FontWeight="Bold" Foreground="#34D399"/>
                                     </StackPanel>
                                     <TextBlock x:Name="LblDiskPeak" DockPanel.Dock="Right" Text="пик 0.0" FontSize="11" Foreground="#64748B" VerticalAlignment="Top" Margin="0,3,0,0"/>
                                 </DockPanel>
-                                <Border Grid.Row="1" Margin="0,8,0,0" Background="#700B162C" CornerRadius="10" ClipToBounds="True">
-                                    <Canvas x:Name="CnvDisk" MinHeight="80" ClipToBounds="True">
-                                        <Polygon x:Name="PolyDiskFill">
-                                            <Polygon.Fill>
-                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                    <GradientStop Color="#6634D399" Offset="0"/>
-                                                    <GradientStop Color="#0034D399" Offset="1"/>
-                                                </LinearGradientBrush>
-                                            </Polygon.Fill>
-                                        </Polygon>
-                                        <Polyline x:Name="PolyDiskLine" Stroke="#34D399" StrokeThickness="2" StrokeLineJoin="Round"/>
-                                    </Canvas>
+                                <Border Grid.Row="1" Margin="0,6,0,0" MinHeight="64" Background="#85081122" BorderBrush="#203559" BorderThickness="1" CornerRadius="10" ClipToBounds="True">
+                                    <Grid>
+                                        <Grid IsHitTestVisible="False" Margin="0,6,0,4">
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="*"/>
+                                                <RowDefinition Height="*"/>
+                                                <RowDefinition Height="*"/>
+                                            </Grid.RowDefinitions>
+                                            <Border Grid.Row="0" BorderBrush="#1A34D399" BorderThickness="0,1,0,0"/>
+                                            <Border Grid.Row="1" BorderBrush="#1434D399" BorderThickness="0,1,0,0"/>
+                                            <Border Grid.Row="2" BorderBrush="#1A34D399" BorderThickness="0,1,0,1"/>
+                                        </Grid>
+                                        <Canvas x:Name="CnvDisk" ClipToBounds="True">
+                                            <Polygon x:Name="PolyDiskFill">
+                                                <Polygon.Fill>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                        <GradientStop Color="#6634D399" Offset="0"/>
+                                                        <GradientStop Color="#0534D399" Offset="1"/>
+                                                    </LinearGradientBrush>
+                                                </Polygon.Fill>
+                                            </Polygon>
+                                            <Polyline x:Name="PolyDiskLine" Stroke="#34D399" StrokeThickness="2" StrokeLineJoin="Round"/>
+                                        </Canvas>
+                                    </Grid>
                                 </Border>
                             </Grid>
                         </Border>
                     </Grid>
 
                     <!-- ЖУРНАЛ (свёрнут по умолчанию) -->
-                    <Expander Grid.Row="2" Header="Журнал сборки" Foreground="#CBD5E1" IsExpanded="False" Margin="0,10,0,0">
+                    <Expander x:Name="ExpBuildLog" Grid.Row="2" Header="Журнал сборки" Foreground="#CBD5E1" IsExpanded="False" Margin="0,8,0,0">
                         <Grid Margin="0,6,0,0">
-                            <RichTextBox x:Name="TxtBuildLog" Height="210" IsReadOnly="True" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Background="#D0070E20" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8">
+                            <RichTextBox x:Name="TxtBuildLog" Height="150" IsReadOnly="True" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Background="#D0070E20" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8">
                                 <RichTextBox.Resources>
                                     <Style TargetType="Paragraph"><Setter Property="Margin" Value="0,1,0,1"/></Style>
                                 </RichTextBox.Resources>
@@ -2409,9 +2433,9 @@ try {
     function Step-Scale($cur, $vals) {
         $mx = 0.0
         foreach ($v in $vals) { if ($v -gt $mx) { $mx = $v } }
-        $target = [Math]::Max(2.0, $mx * 1.25)
-        if ($target -gt $cur) { return ($cur + ($target - $cur) * 0.5) }
-        return ($cur + ($target - $cur) * 0.06)
+        $target = [Math]::Max(1.5, $mx * 1.18)
+        if ($target -gt $cur) { return ($cur + ($target - $cur) * 0.55) }
+        return ($cur + ($target - $cur) * 0.22)
     }
 
     function Draw-Spark($line, $fill, $canvas, $vals, $mx) {
@@ -2423,9 +2447,12 @@ try {
             $step = $w / ($n - 1)
             $off = $n - $vals.Count
             $sub = 4
+            $topPad = 6.0
+            $botPad = 4.0
+            $usableH = [Math]::Max(8.0, $h - $topPad - $botPad)
             $pts = New-Object System.Windows.Media.PointCollection
             $fpts = New-Object System.Windows.Media.PointCollection
-            $fpts.Add([System.Windows.Point]::new([double]($off * $step), [double]$h))
+            $fpts.Add([System.Windows.Point]::new([double]($off * $step), [double]($h - $botPad)))
             for ($i = 0; $i -lt ($vals.Count - 1); $i++) {
                 $a = [double]$vals[$i]; $b = [double]$vals[$i + 1]
                 for ($k = 0; $k -lt $sub; $k++) {
@@ -2433,17 +2460,19 @@ try {
                     $e = (1.0 - [Math]::Cos([Math]::PI * $t)) / 2.0
                     $v = $a + ($b - $a) * $e
                     $x = [double](($off + $i + $t) * $step)
-                    $y = [double]($h - 4 - (($v / $mx) * ($h - 10)))
+                    $rawY = ($h - $botPad) - (($v / $mx) * $usableH)
+                    $y = [double][Math]::Max($topPad, [Math]::Min($h - $botPad, $rawY))
                     $pt = [System.Windows.Point]::new($x, $y)
                     $pts.Add($pt); $fpts.Add($pt)
                 }
             }
             $lastV = [double]$vals[$vals.Count - 1]
             $lx = [double](($n - 1) * $step)
-            $ly = [double]($h - 4 - (($lastV / $mx) * ($h - 10)))
+            $rawLy = ($h - $botPad) - (($lastV / $mx) * $usableH)
+            $ly = [double][Math]::Max($topPad, [Math]::Min($h - $botPad, $rawLy))
             $lpt = [System.Windows.Point]::new($lx, $ly)
             $pts.Add($lpt); $fpts.Add($lpt)
-            $fpts.Add([System.Windows.Point]::new($lx, [double]$h))
+            $fpts.Add([System.Windows.Point]::new($lx, [double]($h - $botPad)))
             $line.Points = $pts
             $fill.Points = $fpts
         } catch {}
@@ -2678,6 +2707,8 @@ try {
             try { Add-Content -Path $GuiLogPath -Value ("[tick] " + $_.Exception.Message) -Encoding UTF8 } catch {}
         }
     })
+    $CnvNet.Add_SizeChanged({ Draw-Spark $PolyNetLine $PolyNetFill $CnvNet $script:NetHist $script:NetScale })
+    $CnvDisk.Add_SizeChanged({ Draw-Spark $PolyDiskLine $PolyDiskFill $CnvDisk $script:DiskHist $script:DiskScale })
     $Timer.Start()
 
     $autoChk = if ($cfg.updates -and $null -ne $cfg.updates.auto_check) { [bool]$cfg.updates.auto_check } else { $true }

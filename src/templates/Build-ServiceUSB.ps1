@@ -931,6 +931,7 @@ function Ensure-EsdDecrypter {
     $rawCmd = $rawCmd -replace '(?im)^(\s*)set\s+/p\s+.*$', '$1rem setp skipped & exit /b 1'
     $rawCmd = $rawCmd -replace 'esddecrypt\.exe\s+"!SrcEsd!"\s+%_Nul2%', 'esddecrypt.exe "!SrcEsd!"'
     $rawCmd = $rawCmd -replace '%SystemRoot%\\temp', '%~dp0bin\temp'
+    $rawCmd = $rawCmd -replace '(?m)^(\s*)if %AutoStart% neq 0 exit /b\s*$', '$1if defined qmsg (exit /b 0) else (if %AutoStart% neq 0 exit /b 1)'
     $rawCmd = $rawCmd -replace "`n", "`r`n"
     $autoCmd = Join-Path $toolDir 'decrypt-auto.cmd'
     [IO.File]::WriteAllText($autoCmd, $rawCmd, [Text.Encoding]::ASCII)
@@ -1058,9 +1059,13 @@ function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
     $proc = [System.Diagnostics.Process]::Start($psi)
 
     $swEsd = [System.Diagnostics.Stopwatch]::StartNew()
-    $lastPhaseKey = ''
-    $lastLogEmit  = [DateTime]::UtcNow.AddSeconds(-10)
-    $lastUiEmit   = [DateTime]::UtcNow.AddSeconds(-2)
+    $lastPhaseKey  = 'init'
+    $lastPhaseRank = 0
+    $stickyDesc    = 'Подготовка ESD -> ISO'
+    $stickyBase    = 5
+    $stickySpan    = 5
+    $lastLogEmit   = [DateTime]::UtcNow.AddSeconds(-10)
+    $lastUiEmit    = [DateTime]::UtcNow.AddSeconds(-2)
 
     while (-not $proc.HasExited) {
         if (Test-CancelRequested) {
@@ -1083,7 +1088,7 @@ function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
                 try {
                     $lfs = [IO.File]::Open($decryptLog, 'Open', 'Read', 'ReadWrite')
                     try {
-                        $take = [int][Math]::Min(6144, $lfs.Length)
+                        $take = [int][Math]::Min(32768, $lfs.Length)
                         if ($take -gt 0) {
                             [void]$lfs.Seek(-$take, 'End')
                             $lbuf = New-Object byte[] $take
@@ -1094,29 +1099,38 @@ function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
                 } catch {}
             }
 
-            $phaseKey  = 'init'
-            $phaseDesc = 'Подготовка ESD -> ISO'
-            $basePct   = 5
-            $spanPct   = 5
+            $candRank = 0
+            $candKey  = 'init'
+            $candDesc = 'Подготовка ESD -> ISO'
+            $candBase = 5
+            $candSpan = 5
             if ($logTail -match 'Creating ISO') {
-                $phaseKey = 'iso'; $phaseDesc = 'Сборка загрузочного ISO (cdimage)'; $basePct = 85; $spanPct = 14
+                $candRank = 6; $candKey = 'iso'; $candDesc = 'Сборка загрузочного ISO (cdimage)'; $candBase = 85; $candSpan = 14
             } elseif ($logTail -match 'Creating install\.(?:esd|wim)') {
-                $phaseKey = 'install'; $phaseDesc = 'Экспорт редакций в install.esd'; $basePct = 60; $spanPct = 25
+                $candRank = 5; $candKey = 'install'; $candDesc = 'Экспорт редакций в install.esd'; $candBase = 60; $candSpan = 25
             } elseif ($logTail -match 'Creating boot\.wim') {
-                $phaseKey = 'boot'; $phaseDesc = 'Сборка boot.wim'; $basePct = 45; $spanPct = 15
+                $candRank = 4; $candKey = 'boot'; $candDesc = 'Сборка boot.wim'; $candBase = 45; $candSpan = 15
             } elseif ($logTail -match 'Creating Setup Media Layout') {
-                $phaseKey = 'layout'; $phaseDesc = 'Подготовка файлов установки'; $basePct = 38; $spanPct = 7
+                $candRank = 3; $candKey = 'layout'; $candDesc = 'Подготовка файлов установки'; $candBase = 38; $candSpan = 7
             } elseif ($logTail -match 'Checking ESD Info') {
-                $phaseKey = 'info'; $phaseDesc = 'Анализ редакций ESD'; $basePct = 30; $spanPct = 8
+                $candRank = 2; $candKey = 'info'; $candDesc = 'Анализ редакций ESD'; $candBase = 30; $candSpan = 8
             } elseif ($logTail -match 'Running Decryption program') {
-                $phaseKey = 'decrypt'; $phaseDesc = 'Дешифровка ESD-образа'; $basePct = 10; $spanPct = 20
+                $candRank = 1; $candKey = 'decrypt'; $candDesc = 'Дешифровка ESD-образа'; $candBase = 10; $candSpan = 20
             }
 
-            if ($phaseKey -ne $lastPhaseKey) {
-                $lastPhaseKey = $phaseKey
-                Say "  -> ${phaseDesc}..." 'DarkCyan'
+            if ($candRank -gt $lastPhaseRank) {
+                $lastPhaseRank = $candRank
+                $lastPhaseKey  = $candKey
+                $stickyDesc    = $candDesc
+                $stickyBase    = $candBase
+                $stickySpan    = $candSpan
+                Say "  -> ${stickyDesc}..." 'DarkCyan'
                 $lastLogEmit = $now.AddSeconds(-10)
             }
+
+            $phaseDesc = $stickyDesc
+            $basePct   = $stickyBase
+            $spanPct   = $stickySpan
 
             $subPct = -1
             if ($logTail) {
@@ -1163,11 +1177,16 @@ function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
 
     $code = $proc.ExitCode
     $builtIso = Get-ChildItem $toolDir -Filter '*.iso' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($code -ne 0 -or -not $builtIso) {
+    $logAll = ''
+    if (Test-Path $decryptLog) {
+        try { $logAll = [IO.File]::ReadAllText($decryptLog) } catch {}
+    }
+    $hasCompletedIso = ($builtIso -and $builtIso.Length -ge 1500MB -and (-not ($logAll -match 'Errors were reported')) -and (($code -eq 0) -or ($logAll -match 'Finished\.|100% complete')))
+    if (-not $hasCompletedIso) {
         $tailReason = ''
-        if (Test-Path $decryptLog) {
+        if ($logAll) {
             try {
-                $rawLines = ([IO.File]::ReadAllText($decryptLog) -split "`r`n|`r|`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and ($_ -notmatch '^=+$') }
+                $rawLines = ($logAll -split "`r`n|`r|`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and ($_ -notmatch '^=+$') }
                 if ($rawLines.Count -gt 0) {
                     $tailReason = ($rawLines | Select-Object -Last 6) -join ' | '
                     if ($tailReason.Length -gt 240) { $tailReason = $tailReason.Substring(0, 240) + '...' }

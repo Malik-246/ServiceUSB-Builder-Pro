@@ -212,6 +212,11 @@ describe('scriptGenerator', () => {
     assert.match(bundle.buildPs1, /run-esd\.cmd/);
     assert.match(bundle.buildPs1, /Unblock-File -Path \$esdPath/);
     assert.match(bundle.buildPs1, /\$base -notmatch '\^\[A-Za-z\]/);
+    assert.match(bundle.buildPs1, /if defined qmsg \(exit \/b 0\)/);
+    assert.match(bundle.buildPs1, /\$hasCompletedIso/);
+    assert.match(bundle.guiPs1, /MinHeight="142"/);
+    assert.match(bundle.guiPs1, /x:Name="ExpBuildLog"/);
+    assert.match(bundle.guiPs1, /Add_SizeChanged/);
   });
 });
 
