@@ -207,6 +207,11 @@ describe('scriptGenerator', () => {
     assert.match(bundle.buildPs1, /Write-Utf8NoBom \$xmlPath \$xmlContent/);
     assert.match(bundle.buildPs1, /Write-Utf8NoBom \$dlXmlPath \$dlXmlContent/);
     assert.match(bundle.buildPs1, /susb-office-install\.xml/);
+    assert.match(bundle.buildPs1, /decrypt-auto\.cmd/);
+    assert.match(bundle.buildPs1, /decrypt-run\.log/);
+    assert.match(bundle.buildPs1, /run-esd\.cmd/);
+    assert.match(bundle.buildPs1, /Unblock-File -Path \$esdPath/);
+    assert.match(bundle.buildPs1, /\$base -notmatch '\^\[A-Za-z\]/);
   });
 });
 

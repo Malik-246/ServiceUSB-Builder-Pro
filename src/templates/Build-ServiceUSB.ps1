@@ -880,7 +880,7 @@ function Test-UrlHeadOk($testUrl) {
 
 function Get-SafeEsdWorkDir($subName) {
     $base = $env:TEMP
-    if ([string]::IsNullOrWhiteSpace($base) -or ($base -match '[`~!@%^&()\[\]{}+=;'',]')) {
+    if ([string]::IsNullOrWhiteSpace($base) -or ($base -notmatch '^[A-Za-z]:\\[A-Za-z0-9_.\-\\]+$')) {
         $base = Join-Path $env:SystemDrive 'ServiceUSB-Temp'
     }
     $dir = Join-Path $base $subName
@@ -893,7 +893,8 @@ function Ensure-EsdDecrypter {
     $decryptCmd = Join-Path $toolDir 'decrypt.cmd'
     $cdimageExe = Join-Path $toolDir 'bin\cdimage.exe'
     $wimlibExe  = Join-Path $toolDir 'bin\wimlib-imagex.exe'
-    if (-not ((Test-Path $decryptCmd) -and (Test-Path $cdimageExe) -and (Test-Path $wimlibExe))) {
+    $esddecExe  = Join-Path $toolDir 'bin\esddecrypt.exe'
+    if (-not ((Test-Path $decryptCmd) -and (Test-Path $cdimageExe) -and (Test-Path $wimlibExe) -and (Test-Path $esddecExe))) {
         Say '  Загружаю утилиту конвертации Microsoft ESD -> ISO (esd-decrypter-wimlib)...' 'DarkCyan'
         $zipPath = Join-Path (Get-SafeEsdWorkDir 'ServiceUSB-esdzip') 'BatUtil-master.zip'
         $stageDir = Join-Path (Get-SafeEsdWorkDir 'ServiceUSB-esdzip') 'extracted'
@@ -906,6 +907,8 @@ function Ensure-EsdDecrypter {
         Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
     }
+    Get-ChildItem $toolDir -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+
     $iniPath = Join-Path $toolDir 'DecryptConfig.ini'
     $iniText = @(
         '[decrypt-ESD]',
@@ -916,6 +919,21 @@ function Ensure-EsdDecrypter {
         'CheckWinre   =1'
     ) -join "`r`n"
     Write-Utf8NoBom $iniPath $iniText
+
+    # Патчим decrypt.cmd в полностью неинтерактивный decrypt-auto.cmd (без pause/choice/set /p/UAC/cls)
+    $rawCmd = [IO.File]::ReadAllText($decryptCmd, [Text.Encoding]::ASCII)
+    $rawCmd = $rawCmd -replace "`r`n", "`n"
+    $rawCmd = $rawCmd -replace '(?m)^set _uac=-elevated\s*$', 'goto :skipQE'
+    $rawCmd = $rawCmd -replace '(?m)^(\s*)@?cls\s*$', '$1rem cls'
+    $rawCmd = $rawCmd -replace '(?m)^(\s*)set "_Pause=pause >nul"\s*$', '$1set "_Pause=rem."'
+    $rawCmd = $rawCmd -replace '(?im)pause\s*>\s*nul', 'rem pause'
+    $rawCmd = $rawCmd -replace '(?im)^(\s*)choice\s+/c\s+.*$', '$1rem choice skipped & exit /b 1'
+    $rawCmd = $rawCmd -replace '(?im)^(\s*)set\s+/p\s+.*$', '$1rem setp skipped & exit /b 1'
+    $rawCmd = $rawCmd -replace 'esddecrypt\.exe\s+"!SrcEsd!"\s+%_Nul2%', 'esddecrypt.exe "!SrcEsd!"'
+    $rawCmd = $rawCmd -replace '%SystemRoot%\\temp', '%~dp0bin\temp'
+    $rawCmd = $rawCmd -replace "`n", "`r`n"
+    $autoCmd = Join-Path $toolDir 'decrypt-auto.cmd'
+    [IO.File]::WriteAllText($autoCmd, $rawCmd, [Text.Encoding]::ASCII)
     return $toolDir
 }
 
@@ -994,9 +1012,11 @@ function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
     $esdPath = Join-Path $esdWork $esdName
     Say "  Качаю официальный Microsoft ESD ($($esdInfo.LangCode)) с dl.delivery.mp.microsoft.com..." 'Cyan'
     Invoke-FastIsoDownload $esdInfo.Url $esdPath
+    Unblock-File -Path $esdPath -ErrorAction SilentlyContinue
 
-    if ($VerifyChecksums -and $esdInfo.Sha1) {
+    if ($esdInfo.Sha1) {
         try {
+            Say '  Проверяю контрольную сумму SHA-1 ESD...' 'DarkGray'
             $sha1Actual = (Get-FileHash -Path $esdPath -Algorithm SHA1).Hash.ToLowerInvariant()
             $sha1Want = $esdInfo.Sha1.Trim().ToLowerInvariant()
             if ($sha1Actual -and $sha1Want -and $sha1Actual -ne $sha1Want) {
@@ -1011,16 +1031,152 @@ function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
 
     $toolDir = Ensure-EsdDecrypter
     Get-ChildItem $toolDir -Filter '*.iso' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    $isoTmpDir = Join-Path $toolDir 'ISOFOLDER'
-    $binTmpDir = Join-Path $toolDir 'bin\temp'
-    if (Test-Path $isoTmpDir) { Remove-Item $isoTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $binTmpDir) { Remove-Item $binTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    $isoTmpDir  = Join-Path $toolDir 'ISOFOLDER'
+    $binTmpDir  = Join-Path $toolDir 'bin\temp'
+    $decryptLog = Join-Path $toolDir 'decrypt-run.log'
+    $runCmdPath = Join-Path $toolDir 'run-esd.cmd'
+    if (Test-Path $isoTmpDir)  { Remove-Item $isoTmpDir  -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $binTmpDir)  { Remove-Item $binTmpDir  -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $decryptLog) { Remove-Item $decryptLog -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory $binTmpDir -Force | Out-Null
+
+    $q = [char]34
+    $runLines = @(
+        '@echo off',
+        ('call ' + $q + '%~dp0decrypt-auto.cmd' + $q + ' ' + $q + $esdPath + $q + ' -qedit < nul > ' + $q + $decryptLog + $q + ' 2>&1'),
+        'exit /b %errorlevel%'
+    )
+    [IO.File]::WriteAllText($runCmdPath, ($runLines -join "`r`n"), [Text.Encoding]::ASCII)
 
     Say "  Собираю официальный загрузочный ISO из ESD (Windows $winVer, $($esdInfo.LangCode))..." 'Yellow'
-    Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $toolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'extract' "Конвертация ESD -> ISO ($toolName)" 0 $script:CurrentToolExpectedMb 0 75 $script:LastErrorMsg
-    $code = Invoke-ProcessWithPause 'cmd.exe' @('/c', 'decrypt.cmd', $esdPath, '-qedit') $toolDir 'extract' "Конвертация ESD -> ISO ($toolName)" '' $toolDir
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'cmd.exe'
+    $psi.Arguments = '/c "' + $runCmdPath + '"'
+    $psi.WorkingDirectory = $toolDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $IsGuiChild
+    $proc = [System.Diagnostics.Process]::Start($psi)
+
+    $swEsd = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastPhaseKey = ''
+    $lastLogEmit  = [DateTime]::UtcNow.AddSeconds(-10)
+    $lastUiEmit   = [DateTime]::UtcNow.AddSeconds(-2)
+
+    while (-not $proc.HasExited) {
+        if (Test-CancelRequested) {
+            try { & taskkill.exe /PID $proc.Id /T /F *> $null } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+            Start-Sleep -Milliseconds 300
+            throw '__CANCEL_REQUESTED__'
+        }
+        if (Test-PauseRequested) {
+            try { & taskkill.exe /PID $proc.Id /T /F *> $null } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+            Start-Sleep -Milliseconds 300
+            throw '__PAUSE_REQUESTED__'
+        }
+
+        $now = [DateTime]::UtcNow
+        if (($now - $lastUiEmit).TotalMilliseconds -ge 650) {
+            $logTail = ''
+            if (Test-Path $decryptLog) {
+                try {
+                    $lfs = [IO.File]::Open($decryptLog, 'Open', 'Read', 'ReadWrite')
+                    try {
+                        $take = [int][Math]::Min(6144, $lfs.Length)
+                        if ($take -gt 0) {
+                            [void]$lfs.Seek(-$take, 'End')
+                            $lbuf = New-Object byte[] $take
+                            [void]$lfs.Read($lbuf, 0, $take)
+                            $logTail = [Text.Encoding]::UTF8.GetString($lbuf)
+                        }
+                    } finally { $lfs.Close() }
+                } catch {}
+            }
+
+            $phaseKey  = 'init'
+            $phaseDesc = 'Подготовка ESD -> ISO'
+            $basePct   = 5
+            $spanPct   = 5
+            if ($logTail -match 'Creating ISO') {
+                $phaseKey = 'iso'; $phaseDesc = 'Сборка загрузочного ISO (cdimage)'; $basePct = 85; $spanPct = 14
+            } elseif ($logTail -match 'Creating install\.(?:esd|wim)') {
+                $phaseKey = 'install'; $phaseDesc = 'Экспорт редакций в install.esd'; $basePct = 60; $spanPct = 25
+            } elseif ($logTail -match 'Creating boot\.wim') {
+                $phaseKey = 'boot'; $phaseDesc = 'Сборка boot.wim'; $basePct = 45; $spanPct = 15
+            } elseif ($logTail -match 'Creating Setup Media Layout') {
+                $phaseKey = 'layout'; $phaseDesc = 'Подготовка файлов установки'; $basePct = 38; $spanPct = 7
+            } elseif ($logTail -match 'Checking ESD Info') {
+                $phaseKey = 'info'; $phaseDesc = 'Анализ редакций ESD'; $basePct = 30; $spanPct = 8
+            } elseif ($logTail -match 'Running Decryption program') {
+                $phaseKey = 'decrypt'; $phaseDesc = 'Дешифровка ESD-образа'; $basePct = 10; $spanPct = 20
+            }
+
+            if ($phaseKey -ne $lastPhaseKey) {
+                $lastPhaseKey = $phaseKey
+                Say "  -> ${phaseDesc}..." 'DarkCyan'
+                $lastLogEmit = $now.AddSeconds(-10)
+            }
+
+            $subPct = -1
+            if ($logTail) {
+                $lastHdrIdx = -1
+                foreach ($hdr in @('Creating ISO', 'Creating install.', 'Creating boot.wim', 'Creating Setup Media Layout', 'Checking ESD Info', 'Running Decryption program')) {
+                    $idxH = $logTail.LastIndexOf($hdr)
+                    if ($idxH -gt $lastHdrIdx) { $lastHdrIdx = $idxH }
+                }
+                $subChunk = if ($lastHdrIdx -ge 0) { $logTail.Substring($lastHdrIdx) } else { $logTail }
+                $pm = [regex]::Matches($subChunk, '(\d{1,3})%')
+                if ($pm.Count -gt 0) {
+                    $pv = [int]$pm[$pm.Count - 1].Groups[1].Value
+                    if ($pv -ge 0 -and $pv -le 100) { $subPct = $pv }
+                }
+            }
+
+            $outBytes = (Get-WatchBytes $isoTmpDir)
+            foreach ($isoF in (Get-ChildItem $toolDir -Filter '*.iso' -File -ErrorAction SilentlyContinue)) {
+                $outBytes += $isoF.Length
+            }
+            $outMb = [Math]::Round($outBytes / 1MB, 1)
+
+            $itemPct = if ($subPct -ge 0) {
+                [int][Math]::Min(99, [Math]::Round($basePct + ($subPct / 100.0) * $spanPct))
+            } else {
+                [int]$basePct
+            }
+            $totCnt = [Math]::Max(1, $script:TotalToolsCount)
+            $smoothPct = [int][Math]::Min(99, [Math]::Round(($script:CurrentDoneCount / $totCnt) * 100.0 + ($itemPct / 100.0) * (100.0 / $totCnt)))
+            Write-GuiStatus $script:CurrentTargetRoot $smoothPct $toolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'extract' "$phaseDesc ($toolName)" $outMb $script:CurrentToolExpectedMb 0 $itemPct $script:LastErrorMsg $toolDir
+            $lastUiEmit = $now
+
+            if (($now - $lastLogEmit).TotalSeconds -ge 6) {
+                $el = $swEsd.Elapsed
+                $elStr = '{0:00}:{1:00}' -f [int]$el.TotalMinutes, $el.Seconds
+                $pctPart = if ($subPct -ge 0) { " · $subPct%" } else { '' }
+                $mbPart  = if ($outMb -ge 1) { " · $outMb МБ" } else { '' }
+                Say "  ... $phaseDesc · $elStr$pctPart$mbPart" 'DarkGray'
+                $lastLogEmit = $now
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+
+    $code = $proc.ExitCode
     $builtIso = Get-ChildItem $toolDir -Filter '*.iso' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($code -ne 0 -or -not $builtIso) {
+        $tailReason = ''
+        if (Test-Path $decryptLog) {
+            try {
+                $rawLines = ([IO.File]::ReadAllText($decryptLog) -split "`r`n|`r|`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -and ($_ -notmatch '^=+$') }
+                if ($rawLines.Count -gt 0) {
+                    $tailReason = ($rawLines | Select-Object -Last 6) -join ' | '
+                    if ($tailReason.Length -gt 240) { $tailReason = $tailReason.Substring(0, 240) + '...' }
+                }
+            } catch {}
+        }
+        if ($tailReason) {
+            throw "конвертация ESD -> ISO завершилась с кодом $code ($tailReason)"
+        }
         throw "конвертация ESD -> ISO завершилась с кодом $code"
     }
 
