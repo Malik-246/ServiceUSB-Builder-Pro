@@ -1133,7 +1133,11 @@ try {
                     <!-- ЖУРНАЛ (свёрнут по умолчанию) -->
                     <Expander Grid.Row="2" Header="Журнал сборки" Foreground="#CBD5E1" IsExpanded="False" Margin="0,10,0,0">
                         <Grid Margin="0,6,0,0">
-                            <TextBox x:Name="TxtBuildLog" Height="150" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="10.5" Background="#C8081022" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8"/>
+                            <RichTextBox x:Name="TxtBuildLog" Height="210" IsReadOnly="True" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Background="#D0070E20" Foreground="#CBD5E1" BorderBrush="#283F66" Padding="8">
+                                <RichTextBox.Resources>
+                                    <Style TargetType="Paragraph"><Setter Property="Margin" Value="0,1,0,1"/></Style>
+                                </RichTextBox.Resources>
+                            </RichTextBox>
                             <Button x:Name="BtnOpenLog" Style="{StaticResource TactileBtn}" Content="Открыть лог" Padding="10,4" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,22,0"/>
                         </Grid>
                     </Expander>
@@ -1748,12 +1752,47 @@ try {
         return $false
     }
 
+    $script:MaxPct = 0.0
+    $script:LogProgPara = $null
+    $script:LogBrushConv = New-Object System.Windows.Media.BrushConverter
     function Add-BuildLogLine($line) {
         if ([string]::IsNullOrEmpty($line)) { return }
-        $TxtBuildLog.AppendText($line + [Environment]::NewLine)
-        if ($TxtBuildLog.Text.Length -gt 80000) { $TxtBuildLog.Text = $TxtBuildLog.Text.Substring(40000) }
-        $TxtBuildLog.ScrollToEnd()
-        try { Add-Content -Path $BuildLogPath -Value $line -Encoding UTF8 } catch {}
+        try {
+            $isProg = ($line -match '^\s*\.\.\. ')
+            $text = $line
+            $color = '#CBD5E1'; $bold = $false
+            if ($isProg) {
+                $text = '   ↓ ' + ($line -replace '^\s*\.\.\. ', '')
+                $color = '#64748B'
+            }
+            elseif ($line -match '^! |ОШИБКА|не скачалось') { $color = '#F87171' }
+            elseif ($line -match '^\s*\[\d+/\d+\]') { $color = '#7DD3FC'; $bold = $true }
+            elseif ($line -match 'уже актуально') { $color = '#5EAD84' }
+            elseif ($line -match 'готово|ГОТОВО|успешно|Готово в') { $color = '#4ADE80' }
+            elseif ($line -match '^=+$|^===') { $color = '#475569' }
+            elseif ($line -match 'Fido|зеркал|Magnet') { $color = '#FBBF24' }
+
+            $doc = $TxtBuildLog.Document
+            $para = $null
+            if ($isProg -and $script:LogProgPara -ne $null -and [object]::ReferenceEquals($doc.Blocks.LastBlock, $script:LogProgPara)) {
+                $para = $script:LogProgPara
+                $para.Inlines.Clear()
+            } else {
+                $para = New-Object System.Windows.Documents.Paragraph
+                [void]$doc.Blocks.Add($para)
+            }
+            $run = New-Object System.Windows.Documents.Run($text)
+            $run.Foreground = $script:LogBrushConv.ConvertFromString($color)
+            if ($bold) { $run.FontWeight = [System.Windows.FontWeights]::Bold }
+            $para.Inlines.Add($run)
+            $script:LogProgPara = if ($isProg) { $para } else { $null }
+
+            while ($doc.Blocks.Count -gt 700) { $doc.Blocks.Remove($doc.Blocks.FirstBlock) }
+            $TxtBuildLog.ScrollToEnd()
+        } catch {}
+        if ($line -notmatch '^\s*\.\.\. ') {
+            try { Add-Content -Path $BuildLogPath -Value $line -Encoding UTF8 } catch {}
+        }
     }
 
     function Pump-BuildOutput {
@@ -1920,7 +1959,7 @@ try {
         $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
         $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
         $psi.EnvironmentVariables['SUSB_GUI'] = '1'
-        $TxtBuildLog.Clear()
+        $TxtBuildLog.Document.Blocks.Clear(); $script:LogProgPara = $null
         try { Set-Content -Path $BuildLogPath -Value ("=== Старт сборки $(Get-Date -Format 'dd.MM.yyyy HH:mm:ss') ===") -Encoding UTF8 } catch {}
         try {
             $script:BuildProcess = [System.Diagnostics.Process]::Start($psi)
@@ -1940,7 +1979,7 @@ try {
         $BtnRun.IsEnabled = $false
         $BtnPause.IsEnabled = $true
         $BtnCancel.IsEnabled = $true
-        Reset-Graphs
+        $script:MaxPct = 0.0; Reset-Graphs
         Set-ActiveNav 'build'
         $BrdBuildError.Visibility = [System.Windows.Visibility]::Collapsed
         $LblBuildError.Text = ''
@@ -2532,8 +2571,10 @@ try {
         if ($stText) {
             try {
                 $st = $stText | ConvertFrom-Json
-                $PrgBuild.Value = [double]$st.percent
-                $LblProgressPct.Text = "$($st.percent)%"
+                $pctNow = [double]$st.percent
+                if ($pctNow -lt $script:MaxPct -and $script:BuildProcess -ne $null) { $pctNow = $script:MaxPct } else { $script:MaxPct = $pctNow }
+                $PrgBuild.Value = $pctNow
+                $LblProgressPct.Text = "$([int]$pctNow)%"
                 if ($null -ne $st.itemPercent) {
                     $PrgItem.Value = [double]$st.itemPercent
                     $LblItemPct.Text = "$($st.itemPercent)%"

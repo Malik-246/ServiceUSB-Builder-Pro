@@ -317,6 +317,15 @@ function Get-WatchBytes($watchPath) {
     return [int64]0
 }
 
+# Заметки пишем только если в них есть что-то критичное (пароль к архиву и т.п.) — остальное шум
+function Write-ToolNote($t, $dest) {
+    try {
+        if ($t.note -and ([string]$t.note -match '(?i)парол|password|ключ|key')) {
+            $t.note | Set-Content (Join-Path $dest "$($t.name) - ПАРОЛЬ.txt") -Encoding UTF8
+        }
+    } catch {}
+}
+
 function Invoke-CurlText($url, $agent, $referer = '') {
     $argsList = @('-sL', '-A', $agent, '--connect-timeout', '25')
     if ($HasSchannelCurl) { $argsList += '--ssl-no-revoke' }
@@ -1329,7 +1338,7 @@ foreach ($t in $tools) {
             $refPg = if ($t.page) { [string]$t.page } else { '' }
             Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'download' "Winget: $($t.winget_id)" 0 $script:CurrentToolExpectedMb 0 15 $script:LastErrorMsg
             $wgFile = Invoke-WingetTool $t.winget_id $dest $refPg ([bool]$t.extract)
-            if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
+            Write-ToolNote $t $dest
             $state[$t.name] = "winget:$wgFile"
             $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
             Say "  готово ($wgFile)" 'Green'
@@ -1363,7 +1372,7 @@ foreach ($t in $tools) {
                 continue
             }
             Invoke-OfficeOfflineDownload $pidVal $chVal $dest $t.name
-            if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
+            Write-ToolNote $t $dest
             $state[$t.name] = $officeMarker
             $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
             Say '  полный офлайн-пакет Office готов' 'Green'
@@ -1427,7 +1436,7 @@ foreach ($t in $tools) {
             Remove-Item $dl -Force -ErrorAction SilentlyContinue
         }
 
-        if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
+        Write-ToolNote $t $dest
         $state[$t.name] = $info.Version
         $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
         Write-GuiStatus $Target ([int](($i / [Math]::Max(1, $tools.Count)) * 100)) $t.name ($ok.Count + $skipped.Count + 1) $tools.Count 'running' 'install' "Установлено на диск" $script:CurrentToolExpectedMb $script:CurrentToolExpectedMb 0 100 $script:LastErrorMsg
