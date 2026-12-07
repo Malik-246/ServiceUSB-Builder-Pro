@@ -190,6 +190,17 @@ describe('scriptGenerator', () => {
     assert.match(bundle.toolsJson, /FinalWire\.AIDA64\.Extreme/);
     assert.match(bundle.toolsJson, /driveroff/);
     assert.ok(!bundle.buildPs1.includes('dl.bobpony.com'));
+    assert.match(bundle.buildPs1, /Invoke-FastIsoDownload/);
+    assert.match(bundle.buildPs1, /Ensure-EsdDecrypter/);
+    assert.match(bundle.buildPs1, /Resolve-MicrosoftMctEsd/);
+    assert.match(bundle.buildPs1, /Invoke-MicrosoftEsdToIso/);
+    assert.match(bundle.buildPs1, /LinkID=2156292/);
+    assert.match(bundle.buildPs1, /LinkId=841361/);
+    assert.match(bundle.buildPs1, /esd-decrypter-wimlib/);
+    assert.match(bundle.buildPs1, /DecryptConfig\.ini/);
+    assert.match(bundle.buildPs1, /Win11_24H2_Russian_x64_archive\.torrent/);
+    assert.match(bundle.buildPs1, /download\.geo\.drweb\.com\/pub\/drweb\/livedisk\/drweb-livedisk-900-cd\.iso/);
+    assert.match(bundle.buildPs1, /System\.Net\.HttpWebRequest/);
   });
 });
 

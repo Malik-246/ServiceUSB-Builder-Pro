@@ -661,7 +661,7 @@ function Get-WebFile($url, $outFile, $referer = '') {
             if (Test-PauseRequested)  { throw '__PAUSE_REQUESTED__' }
             if (Test-Path $tmp) { Remove-Item $tmp -Force }
             Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'download' "Скачивание $fName" 0 $script:CurrentToolExpectedMb 0 25 $script:LastErrorMsg
-            Invoke-WebRequest -Uri $url -OutFile $tmp -UserAgent $UA -UseBasicParsing -TimeoutSec 120
+            Invoke-WebRequest -Uri $url -OutFile $tmp -UserAgent $UA -UseBasicParsing -TimeoutSec 900
             if ((Get-Item $tmp).Length -ge 10KB -and -not (Test-IsHtml $tmp)) {
                 Move-Item $tmp $outFile -Force
                 return
@@ -670,9 +670,59 @@ function Get-WebFile($url, $outFile, $referer = '') {
         } catch {
             if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
             if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
+            if ($_.Exception.Message) {
+                $lastErr = if ($lastErr) { "$lastErr; IWR: $($_.Exception.Message)" } else { $_.Exception.Message }
+            }
         }
     }
     throw $lastErr
+}
+
+function Invoke-FastIsoDownload($url, $outFile, $referer = '') {
+    $outDir = Split-Path $outFile -Parent
+    $outName = Split-Path $outFile -Leaf
+    New-Item -ItemType Directory $outDir -Force | Out-Null
+    if ($HasCurl) {
+        try {
+            $hArgs = @('-sIL', '--max-time', '15', '-A', 'Wget/1.21.4')
+            if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
+            $hArgs += $url
+            $hdr = (& curl.exe @hArgs 2>$null) -join [Environment]::NewLine
+            $lens = [regex]::Matches($hdr, '(?im)^content-length:\s*(\d+)')
+            if ($lens.Count -gt 0) {
+                $realMb = [Math]::Round([double]$lens[$lens.Count - 1].Groups[1].Value / 1MB, 1)
+                if ($realMb -ge 50) { $script:CurrentToolExpectedMb = $realMb }
+            }
+        } catch {}
+    }
+    if ($UseAria2) {
+        try {
+            $aria2 = Ensure-Aria2
+            $aArgs = @(
+                "--dir=$outDir",
+                "--out=$outName",
+                '--continue=true',
+                '--allow-overwrite=true',
+                '--auto-file-renaming=false',
+                "--max-connection-per-server=$ParallelStreams",
+                "--split=$ParallelStreams",
+                '--max-tries=3',
+                '--retry-wait=3',
+                '--connect-timeout=25',
+                '--console-log-level=warn',
+                "-U", 'Wget/1.21.4',
+                $url
+            )
+            $code = Invoke-ProcessWithPause $aria2 $aArgs $outFile 'download' "Скачивание $outName (aria2c)"
+            if ($code -eq 0 -and (Test-Path $outFile) -and (Get-Item $outFile).Length -ge 50MB -and -not (Test-IsHtml $outFile)) {
+                return
+            }
+        } catch {
+            if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+            if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
+        }
+    }
+    Get-WebFile $url $outFile $referer
 }
 
 function Test-DownloadedFileIntegrity($filePath, $expectedSha256 = '') {
@@ -780,7 +830,7 @@ function Test-UrlHeadOk($testUrl) {
     if ([string]::IsNullOrWhiteSpace($testUrl)) { return $false }
     try {
         if ($HasCurl) {
-            $hArgs = @('-sIL', '--max-time', '15', '-A', 'Wget/1.21.4')
+            $hArgs = @('-sIL', '--max-time', '25', '-A', 'Wget/1.21.4')
             if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
             $hArgs += $testUrl
             $hdr = (& curl.exe @hArgs 2>$null) -join "`n"
@@ -791,7 +841,7 @@ function Test-UrlHeadOk($testUrl) {
                     return $true
                 }
             }
-            $rArgs = @('-sL', '--max-time', '15', '-A', 'Wget/1.21.4', '--range', '0-0', '-D', '-', '-o', 'NUL')
+            $rArgs = @('-sL', '--max-time', '25', '-A', 'Wget/1.21.4', '--range', '0-0', '-D', '-', '-o', 'NUL')
             if ($HasSchannelCurl) { $rArgs += '--ssl-no-revoke' }
             $rArgs += $testUrl
             $hdr2 = (& curl.exe @rArgs 2>$null) -join "`n"
@@ -802,13 +852,186 @@ function Test-UrlHeadOk($testUrl) {
                     return $true
                 }
             }
-            return $false
         }
-        $resp = Invoke-WebRequest -Uri $testUrl -Method Head -TimeoutSec 15 -UserAgent 'Wget/1.21.4' -UseBasicParsing
-        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400)
+        try {
+            $req = [System.Net.HttpWebRequest]::Create($testUrl)
+            $req.Method = 'GET'
+            $req.UserAgent = 'Wget/1.21.4'
+            $req.Timeout = 25000
+            $req.AllowAutoRedirect = $true
+            $req.AddRange(0, 1)
+            $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+            try {
+                $code = [int]$resp.StatusCode
+                $ctype = [string]$resp.ContentType
+                return (($code -eq 200 -or $code -eq 206) -and ($ctype -notmatch 'text/html'))
+            } finally {
+                $resp.Close()
+            }
+        } catch {
+            $resp = Invoke-WebRequest -Uri $testUrl -Method Head -TimeoutSec 25 -UserAgent 'Wget/1.21.4' -UseBasicParsing
+            $ctype = [string]$resp.Headers['Content-Type']
+            return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400 -and ($ctype -notmatch 'text/html'))
+        }
     } catch {
         return $false
     }
+}
+
+function Get-SafeEsdWorkDir($subName) {
+    $base = $env:TEMP
+    if ([string]::IsNullOrWhiteSpace($base) -or ($base -match '[`~!@%^&()\[\]{}+=;'',]')) {
+        $base = Join-Path $env:SystemDrive 'ServiceUSB-Temp'
+    }
+    $dir = Join-Path $base $subName
+    New-Item -ItemType Directory $dir -Force | Out-Null
+    return $dir
+}
+
+function Ensure-EsdDecrypter {
+    $toolDir = Get-SafeEsdWorkDir 'ServiceUSB-esdtool'
+    $decryptCmd = Join-Path $toolDir 'decrypt.cmd'
+    $cdimageExe = Join-Path $toolDir 'bin\cdimage.exe'
+    $wimlibExe  = Join-Path $toolDir 'bin\wimlib-imagex.exe'
+    if (-not ((Test-Path $decryptCmd) -and (Test-Path $cdimageExe) -and (Test-Path $wimlibExe))) {
+        Say '  Загружаю утилиту конвертации Microsoft ESD -> ISO (esd-decrypter-wimlib)...' 'DarkCyan'
+        $zipPath = Join-Path (Get-SafeEsdWorkDir 'ServiceUSB-esdzip') 'BatUtil-master.zip'
+        $stageDir = Join-Path (Get-SafeEsdWorkDir 'ServiceUSB-esdzip') 'extracted'
+        Get-WebFile 'https://github.com/abbodi1406/BatUtil/archive/refs/heads/master.zip' $zipPath
+        if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue }
+        Expand-Archive -Path $zipPath -DestinationPath $stageDir -Force
+        $srcCmd = Get-ChildItem $stageDir -Recurse -Filter 'decrypt.cmd' -File | Select-Object -First 1
+        if (-not $srcCmd) { throw 'decrypt.cmd не найден в архиве BatUtil' }
+        Copy-Item (Join-Path $srcCmd.DirectoryName '*') $toolDir -Recurse -Force
+        Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+    }
+    $iniPath = Join-Path $toolDir 'DecryptConfig.ini'
+    $iniText = @(
+        '[decrypt-ESD]',
+        'AutoStart    =2',
+        'ISOnameESD   =0',
+        'SkipISO      =0',
+        'MultiChoice  =0',
+        'CheckWinre   =1'
+    ) -join "`r`n"
+    Write-Utf8NoBom $iniPath $iniText
+    return $toolDir
+}
+
+function Resolve-MicrosoftMctEsd($winVer, $lang) {
+    $cabUrls = if ($winVer -eq '11') {
+        @(
+            'https://go.microsoft.com/fwlink/?LinkID=2156292',
+            'https://download.microsoft.com/download/8e0c23e7-ddc2-45c4-b7e1-85a808b408ee/Products-Win11-24H2-6B.cab'
+        )
+    } else {
+        @(
+            'https://go.microsoft.com/fwlink/?LinkId=841361',
+            'https://download.microsoft.com/download/7/9/c/79cbc22a-0eea-4a0d-89c0-054a1b3aa8e0/products.cab'
+        )
+    }
+    $cabDir = Get-SafeEsdWorkDir "ServiceUSB-mct-$winVer"
+    $cabPath = Join-Path $cabDir 'products.cab'
+    $xmlPath = Join-Path $cabDir 'products.xml'
+    if (Test-Path $xmlPath) { Remove-Item $xmlPath -Force -ErrorAction SilentlyContinue }
+    $cabGot = $false
+    foreach ($cu in $cabUrls) {
+        try {
+            Get-WebFile $cu $cabPath
+            $cabGot = $true
+            break
+        } catch {}
+    }
+    if (-not $cabGot -or -not (Test-Path $cabPath)) {
+        throw "не удалось скачать каталог Microsoft products.cab для Windows $winVer"
+    }
+    try {
+        & expand.exe -R $cabPath -F:* $cabDir *> $null
+    } catch {}
+    if (-not (Test-Path $xmlPath)) {
+        Expand-AnyArchive $cabPath $cabDir
+    }
+    $xmlFile = Get-ChildItem $cabDir -Recurse -Filter 'products.xml' -File | Select-Object -First 1
+    if (-not $xmlFile) { throw 'products.xml не найден внутри каталога Microsoft CAB' }
+
+    [xml]$doc = Get-Content $xmlFile.FullName -Raw -Encoding UTF8
+    $allFiles = @($doc.SelectNodes('//File'))
+    if ($allFiles.Count -eq 0) { throw 'в каталоге Microsoft products.xml нет записей File' }
+
+    $wantLang = if ($lang -match 'Russian|ru') { 'ru-ru' } else { 'en-us' }
+    $picked = $null
+    foreach ($tryLang in @($wantLang, 'en-us')) {
+        $langMatches = @($allFiles | Where-Object {
+            ([string]$_.Architecture -ieq 'x64') -and
+            ([string]$_.LanguageCode -ieq $tryLang) -and
+            ([string]$_.FilePath -match '\.esd$')
+        })
+        if ($langMatches.Count -gt 0) {
+            $picked = $langMatches | Where-Object { [string]$_.Edition -ieq 'Professional' -or [string]$_.FilePath -match 'CLIENTCONSUMER' } | Select-Object -First 1
+            if (-not $picked) { $picked = $langMatches | Select-Object -First 1 }
+            $wantLang = $tryLang
+            break
+        }
+    }
+    if (-not $picked) { throw "в каталоге Microsoft не найден x64 ESD для Windows $winVer ($lang)" }
+    return @{
+        Url      = [string]$picked.FilePath
+        FileName = [string]$picked.FileName
+        Sha1     = [string]$picked.Sha1
+        Size     = [string]$picked.Size
+        LangCode = $wantLang
+    }
+}
+
+function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
+    $esdInfo = Resolve-MicrosoftMctEsd $winVer $lang
+    if ($esdInfo.Size -match '^\d+$') {
+        $script:CurrentToolExpectedMb = [Math]::Round([double]$esdInfo.Size / 1MB, 1)
+    }
+    $esdWork = Get-SafeEsdWorkDir "ServiceUSB-esd-dl-$winVer"
+    $esdName = if ($esdInfo.FileName) { $esdInfo.FileName } else { "Win${winVer}_x64_$($esdInfo.LangCode).esd" }
+    $esdPath = Join-Path $esdWork $esdName
+    Say "  Качаю официальный Microsoft ESD ($($esdInfo.LangCode)) с dl.delivery.mp.microsoft.com..." 'Cyan'
+    Invoke-FastIsoDownload $esdInfo.Url $esdPath
+
+    if ($VerifyChecksums -and $esdInfo.Sha1) {
+        try {
+            $sha1Actual = (Get-FileHash -Path $esdPath -Algorithm SHA1).Hash.ToLowerInvariant()
+            $sha1Want = $esdInfo.Sha1.Trim().ToLowerInvariant()
+            if ($sha1Actual -and $sha1Want -and $sha1Actual -ne $sha1Want) {
+                Remove-Item $esdPath -Force -ErrorAction SilentlyContinue
+                throw "SHA-1 ESD не совпал (ожидался $sha1Want, получен $sha1Actual)"
+            }
+            Say "  [SHA-1 ESD OK] $($sha1Actual.Substring(0, 12))..." 'DarkGray'
+        } catch {
+            if ($_.Exception.Message -match 'SHA-1') { throw }
+        }
+    }
+
+    $toolDir = Ensure-EsdDecrypter
+    Get-ChildItem $toolDir -Filter '*.iso' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    $isoTmpDir = Join-Path $toolDir 'ISOFOLDER'
+    $binTmpDir = Join-Path $toolDir 'bin\temp'
+    if (Test-Path $isoTmpDir) { Remove-Item $isoTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $binTmpDir) { Remove-Item $binTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+    Say "  Собираю официальный загрузочный ISO из ESD (Windows $winVer, $($esdInfo.LangCode))..." 'Yellow'
+    Write-GuiStatus $script:CurrentTargetRoot ([int](($script:CurrentDoneCount / [Math]::Max(1, $script:TotalToolsCount)) * 100)) $toolName $script:CurrentDoneCount $script:TotalToolsCount 'running' 'extract' "Конвертация ESD -> ISO ($toolName)" 0 $script:CurrentToolExpectedMb 0 75 $script:LastErrorMsg
+    $code = Invoke-ProcessWithPause 'cmd.exe' @('/c', 'decrypt.cmd', $esdPath, '-qedit') $toolDir 'extract' "Конвертация ESD -> ISO ($toolName)" '' $toolDir
+    $builtIso = Get-ChildItem $toolDir -Filter '*.iso' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($code -ne 0 -or -not $builtIso) {
+        throw "конвертация ESD -> ISO завершилась с кодом $code"
+    }
+
+    New-Item -ItemType Directory $destDir -Force | Out-Null
+    $targetIsoName = "Win${winVer}_x64_$($esdInfo.LangCode).iso"
+    $targetIsoPath = Join-Path $destDir $targetIsoName
+    Move-Item $builtIso.FullName $targetIsoPath -Force
+    Remove-Item $esdPath -Force -ErrorAction SilentlyContinue
+    if (Test-Path $isoTmpDir) { Remove-Item $isoTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $binTmpDir) { Remove-Item $binTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    return @{ File = $targetIsoName; Version = "mct-esd:${winVer}:$($esdInfo.LangCode):$($esdInfo.Sha1)" }
 }
 
 function Get-FidoWindowsUrl($winVer, $lang) {
@@ -840,7 +1063,7 @@ function Get-FidoWindowsUrl($winVer, $lang) {
         }
     }
 
-    Say "  Fido не вернул прямую ссылку Microsoft ($($script:FidoBlockedMsg)$fidoErr) — ищу проверенное HTTPS-зеркало ISO..." 'Yellow'
+    Say "  Fido не вернул прямую ссылку Microsoft ($($script:FidoBlockedMsg)$fidoErr) — ищу резервный источник ISO..." 'Yellow'
 
     $candidates = @()
     if ($winVer -eq '11') {
@@ -879,7 +1102,7 @@ function Get-FidoWindowsUrl($winVer, $lang) {
         }
     }
 
-    throw "Не удалось получить ссылку на ISO Windows $winVer (Microsoft заблокировал запрос, резервные зеркала не ответили)."
+    return $null
 }
 
 function Resolve-MajorGeeksUrl($mgDetailsPage) {
@@ -1380,18 +1603,73 @@ foreach ($t in $tools) {
             continue
         }
 
-        switch ($t.type) {
-            'github' { $info = Get-GithubAsset $t.repo $t.asset }
-            'scrape' { $info = Get-ScrapedLink $t.page $t.regex $t.base }
-            'direct' { $info = @{ Url = $t.url; File = $t.file; Version = 'direct' } }
-            'ninite' { $info = @{ Url = "https://ninite.com/$($cfg.ninite_apps)/ninite.exe"; File = "Ninite ($($cfg.ninite_apps)).exe"; Version = $cfg.ninite_apps } }
-            'fido'   {
-                Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' 'Запрос прямой ссылки Microsoft (Fido)' 0 $script:CurrentToolExpectedMb 0 8 $script:LastErrorMsg
-                $fw = if ($t.fido_win) { $t.fido_win } else { '11' }
-                $fl = if ($t.fido_lang) { $t.fido_lang } else { 'Russian' }
-                $info = Get-FidoWindowsUrl $fw $fl
+        $info = $null
+        if ($t.type -eq 'fido') {
+            Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' 'Запрос прямой ссылки Microsoft (Fido)' 0 $script:CurrentToolExpectedMb 0 8 $script:LastErrorMsg
+            $fw = if ($t.fido_win) { $t.fido_win } else { '11' }
+            $fl = if ($t.fido_lang) { $t.fido_lang } else { 'Russian' }
+            $info = Get-FidoWindowsUrl $fw $fl
+            if (-not $info) {
+                $langCode = if ($fl -match 'Russian|ru') { 'ru-ru' } else { 'en-us' }
+                $existingMctIso = Join-Path $dest "Win${fw}_x64_${langCode}.iso"
+                $markerNow = $state[$t.name]
+                if ((Test-Path $existingMctIso) -and ($markerNow -match "^mct-esd:${fw}:") -and -not $t.always) {
+                    Say "  уже актуально ($markerNow)" 'DarkGreen'
+                    $skipped += $t.name
+                    continue
+                }
+                try {
+                    Say "  Зеркала не ответили — получаю официальный Microsoft ESD через products.cab (без Sentinel)..." 'Cyan'
+                    $mctRes = Invoke-MicrosoftEsdToIso $fw $fl $dest $t.name
+                    if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
+                    $state[$t.name] = $mctRes.Version
+                    $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
+                    Write-GuiStatus $Target ([int](($i / [Math]::Max(1, $tools.Count)) * 100)) $t.name ($ok.Count + $skipped.Count + 1) $tools.Count 'running' 'install' "Установлено на диск ($($mctRes.File))" $script:CurrentToolExpectedMb $script:CurrentToolExpectedMb 0 100 $script:LastErrorMsg
+                    Say "  готово ($($mctRes.File))" 'Green'
+                    $ok += $t.name
+                    continue
+                } catch {
+                    if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+                    if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
+                    $mctErr = $_.Exception.Message
+                    if ($UseAria2) {
+                        $torUrl = if ($fw -eq '11') {
+                            if ($langCode -eq 'ru-ru') {
+                                'https://archive.org/download/Win11_24H2_Russian_x64/Win11_24H2_Russian_x64_archive.torrent'
+                            } else {
+                                'https://archive.org/download/Win11_24H2_English_x64/Win11_24H2_English_x64_archive.torrent'
+                            }
+                        } else {
+                            if ($langCode -eq 'ru-ru') {
+                                'https://archive.org/download/ru-ru_windows_10_consumer_editions_version_22h2_updated_june_2023_x64_dvd_4ed7dac5/ru-ru_windows_10_consumer_editions_version_22h2_updated_june_2023_x64_dvd_4ed7dac5_archive.torrent'
+                            } else {
+                                'https://archive.org/download/win-10-22-h-2-english-x-64/win-10-22-h-2-english-x-64_archive.torrent'
+                            }
+                        }
+                        Say "  Официальный ESD-конвертер завершился ошибкой ($mctErr) — пробую торрент archive.org через aria2c..." 'Yellow'
+                        $aria2 = Ensure-Aria2
+                        New-Item -ItemType Directory $dest -Force | Out-Null
+                        $aArgs = @("--dir=$dest", '--seed-time=0', "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--continue=true', '--console-log-level=warn', $torUrl)
+                        $tCode = Invoke-ProcessWithPause $aria2 $aArgs $dest 'download' "Торрент Windows $fw (aria2c)"
+                        if ($tCode -eq 0 -and @(Get-ChildItem $dest -Filter '*.iso' -File -ErrorAction SilentlyContinue).Count -gt 0) {
+                            $state[$t.name] = "torrent:$fw"
+                            $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
+                            Say "  готово (торрент ISO)" 'Green'
+                            $ok += $t.name
+                            continue
+                        }
+                    }
+                    throw "Не удалось получить ISO Windows $fw (Fido/зеркала недоступны; Microsoft ESD: $mctErr)"
+                }
             }
-            default  { throw "неизвестный тип $($t.type)" }
+        } else {
+            switch ($t.type) {
+                'github' { $info = Get-GithubAsset $t.repo $t.asset }
+                'scrape' { $info = Get-ScrapedLink $t.page $t.regex $t.base }
+                'direct' { $info = @{ Url = $t.url; File = $t.file; Version = 'direct' } }
+                'ninite' { $info = @{ Url = "https://ninite.com/$($cfg.ninite_apps)/ninite.exe"; File = "Ninite ($($cfg.ninite_apps)).exe"; Version = $cfg.ninite_apps } }
+                default  { throw "неизвестный тип $($t.type)" }
+            }
         }
 
         $marker = $state[$t.name]
@@ -1416,7 +1694,23 @@ foreach ($t in $tools) {
         $dl = if ($isArchive) { Join-Path $work $info.File } else { Join-Path $dest $info.File }
         $refPage = if ($t.page) { [string]$t.page } else { '' }
         Say "  $($info.Url)" 'DarkGray'
-        Get-WebFile $info.Url $dl $refPage
+        try {
+            if ($t.type -eq 'fido') {
+                Invoke-FastIsoDownload $info.Url $dl $refPage
+            } else {
+                Get-WebFile $info.Url $dl $refPage
+            }
+        } catch {
+            if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+            if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
+            if ($t.name -match 'Dr\.Web LiveDisk' -or $info.Url -match 'cdn-download\.drweb\.com') {
+                $geoUrl = 'https://download.geo.drweb.com/pub/drweb/livedisk/drweb-livedisk-900-cd.iso'
+                Say "  Основной CDN Dr.Web не ответил ($($_.Exception.Message)) — качаю с GeoDNS зеркала..." 'Yellow'
+                Get-WebFile $geoUrl $dl
+            } else {
+                throw
+            }
+        }
         $expectedSha = if ($t.sha256) { [string]$t.sha256 } elseif ($info.Sha256) { [string]$info.Sha256 } else { '' }
         [void](Test-DownloadedFileIntegrity $dl $expectedSha)
 
