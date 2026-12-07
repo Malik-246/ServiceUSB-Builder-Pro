@@ -178,7 +178,7 @@ describe('scriptGenerator', () => {
     assert.match(bundle.guiPs1, /ElpStageHalo" Width="8" Height="8"/);
     assert.match(bundle.buildPs1, /\$workingDir = ''/);
     assert.match(bundle.buildPs1, /download-odt\.xml/);
-    assert.match(bundle.buildPs1, /SourcePath="\$destDir"/);
+    assert.match(bundle.buildPs1, /SourcePath="\$safeSource"/);
     assert.match(bundle.buildPs1, /SDIO_Update\.torrent/);
     assert.match(bundle.buildPs1, /SDI_Update\.torrent/);
     assert.match(bundle.buildPs1, /Expand-DriverMaskList/);
@@ -201,6 +201,12 @@ describe('scriptGenerator', () => {
     assert.match(bundle.buildPs1, /Win11_24H2_Russian_x64_archive\.torrent/);
     assert.match(bundle.buildPs1, /download\.geo\.drweb\.com\/pub\/drweb\/livedisk\/drweb-livedisk-900-cd\.iso/);
     assert.match(bundle.buildPs1, /System\.Net\.HttpWebRequest/);
+    assert.match(bundle.buildPs1, /Write-OfficeLauncherFiles/);
+    assert.match(bundle.buildPs1, /AllowCdnFallback="FALSE"/);
+    assert.match(bundle.buildPs1, /<Updates Enabled="FALSE" \/>/);
+    assert.match(bundle.buildPs1, /Write-Utf8NoBom \$xmlPath \$xmlContent/);
+    assert.match(bundle.buildPs1, /Write-Utf8NoBom \$dlXmlPath \$dlXmlContent/);
+    assert.match(bundle.buildPs1, /susb-office-install\.xml/);
   });
 });
 

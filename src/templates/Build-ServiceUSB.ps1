@@ -1294,30 +1294,93 @@ function Ensure-OfficeOdt {
     return $setup.FullName
 }
 
+function Write-OfficeLauncherFiles($productId, $channel, $destDir, $toolName) {
+    New-Item -ItemType Directory $destDir -Force | Out-Null
+    $localSetup = Join-Path $destDir 'setup.exe'
+    if (-not (Test-Path $localSetup)) {
+        $setupExe = Ensure-OfficeOdt
+        Copy-Item $setupExe $localSetup -Force
+    }
+
+    $xmlPath = Join-Path $destDir 'configuration.xml'
+    $xmlContent = @"
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="$channel" AllowCdnFallback="FALSE">
+    <Product ID="$productId">
+      <Language ID="ru-ru" />
+    </Product>
+  </Add>
+  <Updates Enabled="FALSE" />
+  <Display Level="Full" AcceptEULA="TRUE" />
+  <Property Name="AUTOACTIVATE" Value="0" />
+</Configuration>
+"@
+    Write-Utf8NoBom $xmlPath $xmlContent
+
+    $cmdPath = Join-Path $destDir 'Установить_Офлайн.cmd'
+    $psPatch = '$q = [char]34; $raw = [IO.File]::ReadAllText($env:CFG_SRC, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF); $esc = [Security.SecurityElement]::Escape($env:SRC_DIR); $xml = [regex]::Replace($raw, ''<Add\b([^>]*)>'', { param($m) $a = [regex]::Replace($m.Groups[1].Value, (''\s+(?:SourcePath|AllowCdnFallback)='' + $q + ''[^'' + $q + '']*'' + $q), ''''); ''<Add SourcePath='' + $q + $esc + $q + '' AllowCdnFallback='' + $q + ''FALSE'' + $q + $a + ''>'' }); [IO.File]::WriteAllText($env:CFG_RUN, $xml, (New-Object Text.UTF8Encoding($false)))'
+    $cmdBody = @(
+        '@echo off',
+        'setlocal',
+        'chcp 65001 >nul',
+        'cd /d "%~dp0"',
+        'set "PS_EXE=powershell.exe"',
+        'if exist "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"',
+        'net session >nul 2>&1',
+        'if %errorlevel% neq 0 (',
+        '  set "SELF_BAT=%~f0"',
+        '  set "SELF_DIR=%~dp0"',
+        '  "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -Verb RunAs -FilePath $env:SELF_BAT -WorkingDirectory $env:SELF_DIR"',
+        '  exit /b',
+        ')',
+        ('title ' + $toolName + ' — Офлайн установка'),
+        'if not exist "%~dp0Office\Data" (',
+        '  echo [ERROR] Папка Office\Data не найдена рядом с установщиком.',
+        '  pause',
+        '  exit /b 1',
+        ')',
+        'if not exist "%~dp0setup.exe" (',
+        '  echo [ERROR] Файл setup.exe не найден рядом с установщиком.',
+        '  pause',
+        '  exit /b 1',
+        ')',
+        'set "SRC_DIR=%~dp0"',
+        'if not "%SRC_DIR:~-2%"==":\" if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"',
+        'set "CFG_SRC=%~dp0configuration.xml"',
+        'set "CFG_RUN=%TEMP%\susb-office-install.xml"',
+        'if exist "%CFG_RUN%" del /f /q "%CFG_RUN%" >nul 2>&1',
+        ('"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -Command "' + $psPatch + '"'),
+        'if not exist "%CFG_RUN%" set "CFG_RUN=%~dp0configuration.xml"',
+        ('echo Запуск полной офлайн-установки ' + $toolName + '...'),
+        'echo Источник: %SRC_DIR%',
+        '"%~dp0setup.exe" /configure "%CFG_RUN%"',
+        'set "RC=%errorlevel%"',
+        'if %RC% neq 0 (',
+        '  echo.',
+        '  echo [ERROR] Установка Office завершилась с кодом %RC%.',
+        '  echo Проверьте логи ODT в %TEMP% и убедитесь, что другая версия Office не блокирует установку.',
+        ') else (',
+        '  echo.',
+        '  echo [OK] Установка Office завершена.',
+        ')',
+        'pause'
+    ) -join "`r`n"
+    Write-Utf8NoBom $cmdPath $cmdBody
+}
+
 function Invoke-OfficeOfflineDownload($productId, $channel, $destDir, $toolName) {
     $setupExe = Ensure-OfficeOdt
     New-Item -ItemType Directory $destDir -Force | Out-Null
     $localSetup = Join-Path $destDir 'setup.exe'
     Copy-Item $setupExe $localSetup -Force
 
-    $xmlPath = Join-Path $destDir 'configuration.xml'
-    $xmlContent = @"
-<Configuration>
-  <Add OfficeClientEdition="64" Channel="$channel">
-    <Product ID="$productId">
-      <Language ID="ru-ru" />
-    </Product>
-  </Add>
-  <Display Level="Full" AcceptEULA="TRUE" />
-  <Property Name="AUTOACTIVATE" Value="0" />
-</Configuration>
-"@
-    $xmlContent | Set-Content $xmlPath -Encoding UTF8
+    Write-OfficeLauncherFiles $productId $channel $destDir $toolName
 
+    $safeSource = $destDir.TrimEnd('\')
     $dlXmlPath = Join-Path $destDir 'download-odt.xml'
     $dlXmlContent = @"
 <Configuration>
-  <Add SourcePath="$destDir" OfficeClientEdition="64" Channel="$channel">
+  <Add SourcePath="$safeSource" OfficeClientEdition="64" Channel="$channel">
     <Product ID="$productId">
       <Language ID="ru-ru" />
     </Product>
@@ -1326,19 +1389,7 @@ function Invoke-OfficeOfflineDownload($productId, $channel, $destDir, $toolName)
   <Property Name="AUTOACTIVATE" Value="0" />
 </Configuration>
 "@
-    $dlXmlContent | Set-Content $dlXmlPath -Encoding UTF8
-
-    $cmdPath = Join-Path $destDir 'Установить_Офлайн.cmd'
-    $cmdBody = @(
-        '@echo off',
-        'chcp 65001 >nul',
-        ('title ' + $toolName + ' — Офлайн установка'),
-        'cd /d "%~dp0"',
-        ('echo Запуск полной офлайн-установки ' + $toolName + '...'),
-        '"%~dp0setup.exe" /configure "%~dp0configuration.xml"',
-        'pause'
-    ) -join "`r`n"
-    Write-Utf8NoBom $cmdPath $cmdBody
+    Write-Utf8NoBom $dlXmlPath $dlXmlContent
 
     Say "  Скачиваю полный офлайн-пакет $toolName ($productId / $channel) через ODT..." 'Yellow'
     try {
@@ -1590,7 +1641,8 @@ foreach ($t in $tools) {
             $officeMarker = "office:$($pidVal):$chVal"
             $hasData = Test-Path (Join-Path $dest 'Office\Data')
             if ($hasData -and ($state[$t.name] -eq $officeMarker) -and -not $t.always) {
-                Say "  офлайн-пакет уже скачан ($officeMarker)" 'DarkGreen'
+                Write-OfficeLauncherFiles $pidVal $chVal $dest $t.name
+                Say "  офлайн-пакет уже скачан ($officeMarker), скрипты запуска обновлены" 'DarkGreen'
                 $skipped += $t.name
                 continue
             }
