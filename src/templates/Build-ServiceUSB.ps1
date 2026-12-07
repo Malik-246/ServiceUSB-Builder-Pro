@@ -128,7 +128,7 @@ function Save-SessionCheckpoint($targetRoot, $modeVal, $statusVal, $doneCount, $
     } catch {}
 }
 
-function Write-GuiStatus($targetRoot, $pct, $currentName, $doneCount, $totalCount, $stateLabel, $stage = 'prepare', $stageText = '', $downloadedMb = 0, $totalMb = 0, $speedMbps = 0, $itemPercent = -1, $lastError = '') {
+function Write-GuiStatus($targetRoot, $pct, $currentName, $doneCount, $totalCount, $stateLabel, $stage = 'prepare', $stageText = '', $downloadedMb = 0, $totalMb = 0, $speedMbps = 0, $itemPercent = -1, $lastError = '', $writeDrive = '') {
     try {
         $calcItemPct = $itemPercent
         if ($calcItemPct -lt 0) {
@@ -164,6 +164,7 @@ function Write-GuiStatus($targetRoot, $pct, $currentName, $doneCount, $totalCoun
             state        = [string]$stateLabel
             lastError    = [string]$lastError
             target       = [string]$targetRoot
+            writeDrive   = [string]$writeDrive
             updatedAt    = (Get-Date -Format 'HH:mm:ss')
         }
         $json = $obj | ConvertTo-Json -Depth 3
@@ -344,6 +345,8 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
     $psi.CreateNoWindow = $IsGuiChild
     $proc = [System.Diagnostics.Process]::Start($psi)
 
+    $wDrive = ''
+    try { if ($watchPath) { $wDrive = [IO.Path]::GetPathRoot([string]$watchPath) } } catch {}
     $lastSampleBytes = Get-WatchBytes $watchPath
     $lastSampleTime  = [DateTime]::UtcNow
     $lastLogTime     = [DateTime]::UtcNow
@@ -404,7 +407,7 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
                 $smoothPct = [int][Math]::Min(99, [Math]::Round($basePct + ($itemPct / 100.0) * (100.0 / $totCnt)))
             }
             $desc = if ($stageDesc) { $stageDesc } else { $script:CurrentToolName }
-            Write-GuiStatus $script:CurrentTargetRoot $smoothPct $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' $stageCode $desc $dlMb $totMb $speed $itemPct $script:LastErrorMsg
+            Write-GuiStatus $script:CurrentTargetRoot $smoothPct $script:CurrentToolName $script:CurrentDoneCount $script:TotalToolsCount 'running' $stageCode $desc $dlMb $totMb $speed $itemPct $script:LastErrorMsg $wDrive
             $lastUiTime = $now
 
             if ($stageCode -eq 'extract') {

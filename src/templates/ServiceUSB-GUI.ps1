@@ -2301,6 +2301,25 @@ try {
         } catch {}
     }
 
+    function Read-SharedText($path) {
+        try {
+            if (-not [System.IO.File]::Exists($path)) { return '' }
+            $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+            try {
+                $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                return $sr.ReadToEnd()
+            } finally { $fs.Close() }
+        } catch { return '' }
+    }
+
+    $script:NetSamples = New-Object 'System.Collections.Generic.List[object]'
+    $script:NetEma = 0.0
+    $script:DiskEma = 0.0
+    $script:NetScale = 2.0
+    $script:DiskScale = 2.0
+    $script:LastWriteDrive = ''
+    $script:HistMax = 120
+
     function Get-NetRxBytes {
         $sum = [int64]0
         try {
@@ -2315,10 +2334,23 @@ try {
         return $sum
     }
 
+    # Скорость сети по скользящему окну ~3 с: счётчики адаптера обновляются рывками, мгновенная дельта даёт зубцы
+    function Get-NetMbps {
+        $now = [DateTime]::UtcNow
+        $rx = Get-NetRxBytes
+        [void]$script:NetSamples.Add(@($now, $rx))
+        while ($script:NetSamples.Count -gt 2 -and (($now - $script:NetSamples[1][0]).TotalSeconds -gt 3.0)) { $script:NetSamples.RemoveAt(0) }
+        $first = $script:NetSamples[0]
+        $dt = ($now - $first[0]).TotalSeconds
+        if ($dt -lt 0.5) { return 0.0 }
+        return [Math]::Max(0.0, ([double]($rx - [int64]$first[1])) / 1MB / $dt)
+    }
+
     function Get-DiskWriteMbps {
-        $t = [string]$script:LastTarget
-        if ($t -notmatch '^[A-Za-z]:') { return $null }
-        $inst = $t.Substring(0, 1).ToUpper() + ':'
+        $d = [string]$script:LastWriteDrive
+        if ($d -notmatch '^[A-Za-z]:') { $d = [string]$script:LastTarget }
+        if ($d -notmatch '^[A-Za-z]:') { return $null }
+        $inst = $d.Substring(0, 1).ToUpper() + ':'
         try {
             if ($script:DiskCtrInst -ne $inst) {
                 if ($script:DiskCtr) { try { $script:DiskCtr.Dispose() } catch {} }
@@ -2335,26 +2367,44 @@ try {
         }
     }
 
-    function Draw-Spark($line, $fill, $canvas, $vals) {
+    function Step-Scale($cur, $vals) {
+        $mx = 0.0
+        foreach ($v in $vals) { if ($v -gt $mx) { $mx = $v } }
+        $target = [Math]::Max(2.0, $mx * 1.25)
+        if ($target -gt $cur) { return ($cur + ($target - $cur) * 0.5) }
+        return ($cur + ($target - $cur) * 0.06)
+    }
+
+    function Draw-Spark($line, $fill, $canvas, $vals, $mx) {
         try {
             $w = $canvas.ActualWidth; $h = $canvas.ActualHeight
             if ($w -lt 20 -or $h -lt 20 -or $vals.Count -lt 2) { return }
-            $mx = 1.0
-            foreach ($v in $vals) { if ($v -gt $mx) { $mx = $v } }
-            $mx = $mx * 1.2
-            $n = 60
+            if ($mx -lt 0.5) { $mx = 0.5 }
+            $n = $script:HistMax
             $step = $w / ($n - 1)
             $off = $n - $vals.Count
+            $sub = 4
             $pts = New-Object System.Windows.Media.PointCollection
             $fpts = New-Object System.Windows.Media.PointCollection
             $fpts.Add([System.Windows.Point]::new([double]($off * $step), [double]$h))
-            for ($i = 0; $i -lt $vals.Count; $i++) {
-                $x = [double](($off + $i) * $step)
-                $y = [double]($h - 4 - (($vals[$i] / $mx) * ($h - 10)))
-                $pt = [System.Windows.Point]::new($x, $y)
-                $pts.Add($pt); $fpts.Add($pt)
+            for ($i = 0; $i -lt ($vals.Count - 1); $i++) {
+                $a = [double]$vals[$i]; $b = [double]$vals[$i + 1]
+                for ($k = 0; $k -lt $sub; $k++) {
+                    $t = $k / [double]$sub
+                    $e = (1.0 - [Math]::Cos([Math]::PI * $t)) / 2.0
+                    $v = $a + ($b - $a) * $e
+                    $x = [double](($off + $i + $t) * $step)
+                    $y = [double]($h - 4 - (($v / $mx) * ($h - 10)))
+                    $pt = [System.Windows.Point]::new($x, $y)
+                    $pts.Add($pt); $fpts.Add($pt)
+                }
             }
-            $fpts.Add([System.Windows.Point]::new([double](($n - 1) * $step), [double]$h))
+            $lastV = [double]$vals[$vals.Count - 1]
+            $lx = [double](($n - 1) * $step)
+            $ly = [double]($h - 4 - (($lastV / $mx) * ($h - 10)))
+            $lpt = [System.Windows.Point]::new($lx, $ly)
+            $pts.Add($lpt); $fpts.Add($lpt)
+            $fpts.Add([System.Windows.Point]::new($lx, [double]$h))
             $line.Points = $pts
             $fill.Points = $fpts
         } catch {}
@@ -2362,9 +2412,12 @@ try {
 
     function Reset-Graphs {
         $script:NetHist.Clear(); $script:DiskHist.Clear()
+        $script:NetSamples.Clear()
         $script:NetPeak = 0.0; $script:DiskPeak = 0.0
-        $script:LastNetBytes = -1; $script:LastNetTime = $null
+        $script:NetEma = 0.0; $script:DiskEma = 0.0
+        $script:NetScale = 2.0; $script:DiskScale = 2.0
         $script:DiskCtrInst = ''
+        $script:LastWriteDrive = ''
         try {
             $PolyNetLine.Points = $null; $PolyNetFill.Points = $null
             $PolyDiskLine.Points = $null; $PolyDiskFill.Points = $null
@@ -2375,39 +2428,46 @@ try {
 
     function Update-Graphs {
         try {
-            $now = [DateTime]::UtcNow
-            $rx = Get-NetRxBytes
-            $netMb = 0.0
-            if ($script:LastNetBytes -ge 0 -and $script:LastNetTime -ne $null) {
-                $dt = [Math]::Max(0.2, ($now - $script:LastNetTime).TotalSeconds)
-                $netMb = [Math]::Max(0.0, ($rx - $script:LastNetBytes) / 1MB / $dt)
-            }
-            $script:LastNetBytes = $rx
-            $script:LastNetTime = $now
+            $netRaw = Get-NetMbps
+            $script:NetEma = if ($script:NetHist.Count -eq 0) { $netRaw } else { $script:NetEma + ($netRaw - $script:NetEma) * 0.4 }
+            $netMb = [Math]::Max(0.0, $script:NetEma)
 
-            $diskMb = Get-DiskWriteMbps
-            $viaCounter = ($diskMb -ne $null)
-            if (-not $viaCounter) { $diskMb = [double]$script:LastStatusSpeed }
+            $diskRaw = Get-DiskWriteMbps
+            $viaCounter = ($diskRaw -ne $null)
+            if (-not $viaCounter) { $diskRaw = [double]$script:LastStatusSpeed }
+            $script:DiskEma = if ($script:DiskHist.Count -eq 0) { $diskRaw } else { $script:DiskEma + ($diskRaw - $script:DiskEma) * 0.4 }
+            $diskMb = [Math]::Max(0.0, $script:DiskEma)
 
             $script:NetHist.Add([double]$netMb)
             $script:DiskHist.Add([double]$diskMb)
-            while ($script:NetHist.Count -gt 60) { $script:NetHist.RemoveAt(0) }
-            while ($script:DiskHist.Count -gt 60) { $script:DiskHist.RemoveAt(0) }
-            if ($netMb -gt $script:NetPeak) { $script:NetPeak = $netMb }
-            if ($diskMb -gt $script:DiskPeak) { $script:DiskPeak = $diskMb }
+            while ($script:NetHist.Count -gt $script:HistMax) { $script:NetHist.RemoveAt(0) }
+            while ($script:DiskHist.Count -gt $script:HistMax) { $script:DiskHist.RemoveAt(0) }
+            if ($netRaw -gt $script:NetPeak) { $script:NetPeak = $netRaw }
+            if ($diskRaw -gt $script:DiskPeak) { $script:DiskPeak = $diskRaw }
+
+            $script:NetScale = Step-Scale $script:NetScale $script:NetHist
+            $script:DiskScale = Step-Scale $script:DiskScale $script:DiskHist
 
             $LblNetNow.Text = ('{0:N1} МБ/с' -f $netMb)
-            $LblNetPeak.Text = ('пик {0:N1}' -f $script:NetPeak)
+            $LblNetPeak.Text = ('пик {0:N1} · шкала {1:N0}' -f $script:NetPeak, [Math]::Ceiling($script:NetScale))
             $LblDiskNow.Text = ('{0:N1} МБ/с' -f $diskMb)
-            $LblDiskPeak.Text = ('пик {0:N1}' -f $script:DiskPeak)
-            $LblDiskTitle.Text = if ($viaCounter) { 'Запись на диск / флешку' } else { 'Запись на диск (по ходу загрузки)' }
+            $LblDiskPeak.Text = ('пик {0:N1} · шкала {1:N0}' -f $script:DiskPeak, [Math]::Ceiling($script:DiskScale))
+            $wd = [string]$script:LastWriteDrive
+            if ($wd -notmatch '^[A-Za-z]:') { $wd = [string]$script:LastTarget }
+            if ($viaCounter -and $wd -match '^[A-Za-z]:') {
+                $dl = $wd.Substring(0, 1).ToUpper() + ':'
+                if ($dl -eq ([string]$env:SystemDrive).ToUpper()) { $LblDiskTitle.Text = "Запись на диск $($dl) (временная папка)" }
+                else { $LblDiskTitle.Text = "Запись на флешку / диск $($dl)" }
+            } else { $LblDiskTitle.Text = 'Запись на диск (по ходу загрузки)' }
 
-            Draw-Spark $PolyNetLine $PolyNetFill $CnvNet $script:NetHist
-            Draw-Spark $PolyDiskLine $PolyDiskFill $CnvDisk $script:DiskHist
+            Draw-Spark $PolyNetLine $PolyNetFill $CnvNet $script:NetHist $script:NetScale
+            Draw-Spark $PolyDiskLine $PolyDiskFill $CnvDisk $script:DiskHist $script:DiskScale
         } catch {}
     }
 
     $Timer.Add_Tick({
+        $ErrorActionPreference = 'Continue'
+        try {
         Sync-MiniCard
         if ($script:BuildProcess -ne $null) { Update-Graphs }
         if ($script:UpdateCheckTask -ne $null -and $script:UpdateCheckTask.IsCompleted) {
@@ -2468,9 +2528,10 @@ try {
             }
         }
 
-        if (Test-Path $StatusPath) {
+        $stText = Read-SharedText $StatusPath
+        if ($stText) {
             try {
-                $st = Get-Content $StatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $st = $stText | ConvertFrom-Json
                 $PrgBuild.Value = [double]$st.percent
                 $LblProgressPct.Text = "$($st.percent)%"
                 if ($null -ne $st.itemPercent) {
@@ -2482,6 +2543,7 @@ try {
                 }
                 $stgCode = if ($st.stage) { [string]$st.stage } else { 'prepare' }
                 $script:LastTarget = [string]$st.target
+                $script:LastWriteDrive = [string]$st.writeDrive
                 $script:LastStatusSpeed = if ($st.speedMbps) { [double]$st.speedMbps } else { 0.0 }
                 $stState = if ($st.state) { [string]$st.state } else { 'running' }
                 Update-StagePills $stgCode $stState
@@ -2570,6 +2632,9 @@ try {
                 $BtnCancel.IsEnabled = $false
                 Refresh-ResumeBanner
             }
+        }
+        } catch {
+            try { Add-Content -Path $GuiLogPath -Value ("[tick] " + $_.Exception.Message) -Encoding UTF8 } catch {}
         }
     })
     $Timer.Start()
