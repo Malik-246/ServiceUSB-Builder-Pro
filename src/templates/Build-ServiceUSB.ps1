@@ -416,7 +416,7 @@ function Invoke-ProcessWithPause($exePath, $argArray, $watchPath = '', $stageCod
                     Say "  ... распаковка $ppTxt" 'DarkGray'
                     $lastLogTime = $now
                 }
-            } elseif ($bytes -gt 0 -and ($now - $lastLogTime).TotalSeconds -ge 4.5) {
+            } elseif ($bytes -gt 0 -and ($now - $lastLogTime).TotalSeconds -ge $(if ($speed -ge 0.1) { 5 } else { 30 })) {
                 $totPart = if ($totMb -gt 0) { " / $totMb МБ" } else { '' }
                 Say ("  ... {0:N1} МБ{1} · {2:N1} МБ/с" -f $dlMb, $totPart, $speed) 'DarkGray'
                 $lastLogTime = $now
