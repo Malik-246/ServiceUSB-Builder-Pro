@@ -2605,7 +2605,7 @@ try {
         } catch {}
     }
 
-    function Reset-Graphs; $BrdResume.Visibility = [System.Windows.Visibility]::Collapsed {
+    function Reset-Graphs {
         $script:NetHist.Clear(); $script:DiskHist.Clear()
         $script:NetSamples.Clear()
         $script:NetPeak = 0.0; $script:DiskPeak = 0.0
