@@ -2061,7 +2061,7 @@ try {
         if ($isResumeRun -and $script:SavedSession -and [int]$script:SavedSession.totalCount -gt 0) {
             $initPct = [int][Math]::Max(2, [Math]::Min(99, [Math]::Round(([double]$script:SavedSession.doneCount / [Math]::Max(1, [double]$script:SavedSession.totalCount)) * 100)))
         }
-        $script:MaxPct = [double]$initPct; Reset-Graphs
+        $script:MaxPct = [double]$initPct; Reset-Graphs; $BrdResume.Visibility = [System.Windows.Visibility]::Collapsed
         Set-ActiveNav 'build'
         $BrdBuildError.Visibility = [System.Windows.Visibility]::Collapsed
         $LblBuildError.Text = ''
@@ -2605,7 +2605,7 @@ try {
         } catch {}
     }
 
-    function Reset-Graphs {
+    function Reset-Graphs; $BrdResume.Visibility = [System.Windows.Visibility]::Collapsed {
         $script:NetHist.Clear(); $script:DiskHist.Clear()
         $script:NetSamples.Clear()
         $script:NetPeak = 0.0; $script:DiskPeak = 0.0
