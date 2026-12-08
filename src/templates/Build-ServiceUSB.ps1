@@ -2302,6 +2302,32 @@ function Expand-DriverMaskList($rawMasks) {
     return @($expanded | Select-Object -Unique)
 }
 
+# aria2c кладёт файлы торрента в <dir>/<имя торрента>/..., а SDIO ждёт drivers/ и indexes/ прямо в своей папке.
+# Находим любые «чужие» папки drivers/indexes с паками и переносим их на место (в пределах одного диска — мгновенно).
+function Repair-SdioLayout($appDir) {
+    try {
+        foreach ($sub in @('drivers', 'indexes')) {
+            $right = Join-Path $appDir $sub
+            $wrong = @(Get-ChildItem $appDir -Recurse -Directory -Filter $sub -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -ne $right -and (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^DP_.*\.7z$|\.bin$' } | Select-Object -First 1) })
+            foreach ($w in $wrong) {
+                New-Item -ItemType Directory $right -Force | Out-Null
+                Say "  Переношу $($w.FullName) -> $right" 'DarkCyan'
+                foreach ($item in @(Get-ChildItem $w.FullName -Force -ErrorAction SilentlyContinue)) {
+                    $dst = Join-Path $right $item.Name
+                    if (Test-Path $dst) {
+                        if ($item.PSIsContainer) { Copy-Item (Join-Path $item.FullName '*') $dst -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item $item.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+                        elseif ($item.Length -gt (Get-Item $dst).Length) { Move-Item $item.FullName $dst -Force -ErrorAction SilentlyContinue }
+                        else { Remove-Item $item.FullName -Force -ErrorAction SilentlyContinue }
+                    } else {
+                        Move-Item $item.FullName $dst -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+    } catch { Say "  Не удалось привести папки SDIO в порядок: $($_.Exception.Message)" 'Yellow' }
+}
+
 function Invoke-DriverPackAutomation($targetRoot) {
     $dpCfg = $cfg.driver_packs
     $preset = if ($dpCfg -and $dpCfg.preset) { $dpCfg.preset } else { '__DRIVER_PRESET__' }
@@ -2390,9 +2416,17 @@ function Invoke-DriverPackAutomation($targetRoot) {
             $listing = & $aria2 --show-files $torrentFile.FullName
             $selectedIndices = @()
             $indexOutArgs = @()
+            $selBytes = [int64]0
+            $lastTake = $false
             foreach ($line in $listing) {
+                if ($lastTake -and $line -match '^\s*\|\s*[\d.,]+\s*\S*B\s*\(([\d,]+)\)') {
+                    $selBytes += [int64](($Matches[1]) -replace ',', '')
+                    $lastTake = $false
+                    continue
+                }
                 if ($line -match '^\s*(\d+)\|(.+)$') {
                     $idx = $Matches[1]
+                    $lastTake = $false
                     $rawPath = ($Matches[2].Trim() -replace '\\', '/')
                     if ($rawPath -match '(^|/)\.pad(/|$)') { continue }
 
@@ -2405,6 +2439,7 @@ function Invoke-DriverPackAutomation($targetRoot) {
                         $take = ($rawPath -match '(?i)(?:indexes|index)/.*\.bin$') -or ($rawPath -match "($maskRegex)")
                     }
 
+                    $lastTake = $take
                     if ($take) {
                         $selectedIndices += $idx
                         $cleanRel = $rawPath -replace '^(?:SDIO_Update|SDI)/', ''
@@ -2420,7 +2455,8 @@ function Invoke-DriverPackAutomation($targetRoot) {
                     'full'         { 'Полный пак драйверов (~42 ГБ, aria2c)' }
                     default        { "Драйверпаки ($($rawMasks -join ', '))" }
                 }
-                Say "  Загрузка через aria2c: выбрано файлов — $($selectedIndices.Count)..." 'Cyan'
+                if ($selBytes -gt 0) { $script:CurrentToolExpectedMb = [Math]::Max(10, [int]($selBytes / 1MB)) }
+                Say "  Загрузка через aria2c: выбрано файлов — $($selectedIndices.Count), объём ≈ $([Math]::Round($selBytes / 1GB, 1)) ГБ..." 'Cyan'
                 $dArgs = @("--dir=$appDir", "--select-file=$selArg", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--bt-max-peers=120', "--max-concurrent-downloads=8", '--continue=true', '--auto-save-interval=5', '--disk-cache=64M', '--file-allocation=none', '--max-overall-download-limit=0', "--max-connection-per-server=$ParallelStreams", '--console-log-level=warn')
                 if ($indexOutArgs.Count -le 180) {
                     $dArgs += $indexOutArgs
@@ -2442,6 +2478,8 @@ function Invoke-DriverPackAutomation($targetRoot) {
                         Remove-Item $subPath -Recurse -Force -ErrorAction SilentlyContinue
                     }
                 }
+
+                Repair-SdioLayout $appDir
 
                 if ($aCode -eq 0) {
                     Say '  Драйверпаки и индексы успешно загружены.' 'Green'
