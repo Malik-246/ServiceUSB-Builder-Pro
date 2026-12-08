@@ -917,6 +917,15 @@ try {
                                         <ComboBoxItem Content="Полный офлайн-пак (~42 ГБ)" Tag="full"/>
                                         <ComboBoxItem Content="Без паков (только оболочка)" Tag="none"/>
                                     </ComboBox>
+                                    <TextBlock Text="Скорость загрузки (потоки aria2c)" FontSize="11" Foreground="#94A3B8" Margin="0,10,0,5"/>
+                                    <ComboBox x:Name="CmbStreams" Style="{StaticResource DarkCombo}">
+                                        <ComboBoxItem Content="3 потока (базовый)" Tag="3"/>
+                                        <ComboBoxItem Content="4 потока (умеренный)" Tag="4"/>
+                                        <ComboBoxItem Content="6 потоков (сбалансированный)" Tag="6"/>
+                                        <ComboBoxItem Content="8 потоков (быстрый, рек.)" Tag="8"/>
+                                        <ComboBoxItem Content="12 потоков (широкий канал)" Tag="12"/>
+                                        <ComboBoxItem Content="16 потоков (максимум)" Tag="16"/>
+                                    </ComboBox>
                                 </StackPanel>
                                 <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False">
                                     <TextBlock x:Name="LblDriverEngine" DockPanel.Dock="Left" Text="Движок: SDIO" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center"/>
@@ -1337,6 +1346,7 @@ try {
     $ChkOffice2024     = $Window.FindName('ChkOffice2024')
 
     $CmbDriverPreset   = $Window.FindName('CmbDriverPreset')
+    $CmbStreams        = $Window.FindName('CmbStreams')
     $LblDriverSize     = $Window.FindName('LblDriverSize')
     $LblDriverEngine   = $Window.FindName('LblDriverEngine')
     $BtnGoCatalog      = $Window.FindName('BtnGoCatalog')
@@ -1716,6 +1726,17 @@ try {
                 }
             }
 
+            $curStreams = if ($cfg.engine -and $cfg.engine.parallel_streams) { [string]$cfg.engine.parallel_streams } else { '8' }
+            $matchedStream = $false
+            for ($idx = 0; $idx -lt $CmbStreams.Items.Count; $idx++) {
+                if ([string]$CmbStreams.Items[$idx].Tag -eq $curStreams) {
+                    $CmbStreams.SelectedIndex = $idx
+                    $matchedStream = $true
+                    break
+                }
+            }
+            if (-not $matchedStream) { $CmbStreams.SelectedIndex = 3 }
+
             if ($cfg.notifications) {
                 $ChkNotifyToast.IsChecked = [bool]$cfg.notifications.windows_toast
                 $ChkNotifySound.IsChecked = [bool]$cfg.notifications.sound_chime
@@ -2090,6 +2111,15 @@ try {
         if ($CmbDriverPreset.SelectedItem -and $cfg.driver_packs) {
             $cfg.driver_packs.preset = [string]$CmbDriverPreset.SelectedItem.Tag
             Update-CockpitStats
+        }
+    })
+
+    $CmbStreams.Add_SelectionChanged({
+        if ($script:IsSyncingUi) { return }
+        if ($CmbStreams.SelectedItem) {
+            $valStr = [int][string]$CmbStreams.SelectedItem.Tag
+            if (-not $cfg.engine) { $cfg | Add-Member -NotePropertyName 'engine' -NotePropertyValue ([pscustomobject]@{ parallel_streams = $valStr }) -Force }
+            else { $cfg.engine.parallel_streams = $valStr }
         }
     })
 

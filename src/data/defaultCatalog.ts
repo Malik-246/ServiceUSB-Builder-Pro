@@ -100,7 +100,7 @@ export const DEFAULT_BUILD_OPTIONS: BuildOptions = {
   partitionScheme: 'MBR',
   targetLabel: 'SERVICE',
   localFolderPath: 'C:\\ServiceUSB',
-  parallelStreams: 3,
+  parallelStreams: 8,
   useAria2ForLargeFiles: true,
   resumeWithCurl: true,
   verifyChecksums: true,

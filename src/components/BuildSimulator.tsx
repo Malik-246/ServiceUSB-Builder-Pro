@@ -749,7 +749,7 @@ export function BuildSimulator({
                 <input
                   type="range"
                   min={1}
-                  max={6}
+                  max={16}
                   disabled={running}
                   value={buildOptions.parallelStreams}
                   onChange={(e) =>

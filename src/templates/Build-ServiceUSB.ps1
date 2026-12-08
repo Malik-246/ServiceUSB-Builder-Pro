@@ -593,15 +593,75 @@ function Ensure-Fido {
     return $fidoPath
 }
 
+function Invoke-Aria2Http($url, $targetFile, $referer = '', $stageLabel = '') {
+    try {
+        $aria2 = Ensure-Aria2
+        $outDir = Split-Path $targetFile -Parent
+        $outName = Split-Path $targetFile -Leaf
+        New-Item -ItemType Directory $outDir -Force | Out-Null
+        $hasAriaCtrl = Test-Path "$targetFile.aria2"
+        if ((Test-Path $targetFile) -and -not $hasAriaCtrl) {
+            $curLen = (Get-Item $targetFile).Length
+            if ($curLen -lt 1MB -or (Test-IsHtml $targetFile)) {
+                Remove-Item $targetFile -Force -ErrorAction SilentlyContinue
+            } else {
+                return $false
+            }
+        }
+        $allowOverwriteArg = if ($hasAriaCtrl) { '--allow-overwrite=false' } else { '--allow-overwrite=true' }
+        $ariaConn = [Math]::Max(1, [Math]::Min(16, $ParallelStreams))
+        $lbl = if ($stageLabel) { $stageLabel } else { "Скачивание $outName (aria2c x$ariaConn)" }
+        $aArgs = @(
+            "--dir=$outDir",
+            "--out=$outName",
+            '--continue=true',
+            $allowOverwriteArg,
+            '--auto-save-interval=5',
+            '--auto-file-renaming=false',
+            "--max-connection-per-server=$ariaConn",
+            "--split=$ariaConn",
+            '--min-split-size=1M',
+            '--piece-length=1M',
+            '--disk-cache=64M',
+            '--file-allocation=none',
+            '--stream-piece-selector=geom',
+            '--max-overall-download-limit=0',
+            '--max-tries=3',
+            '--retry-wait=2',
+            '--connect-timeout=20',
+            '--console-log-level=warn',
+            '-U', 'Wget/1.21.4'
+        )
+        if (-not [string]::IsNullOrWhiteSpace($referer) -and $url -notmatch 'sourceforge\.net') {
+            $aArgs += "--referer=$referer"
+        }
+        $aArgs += $url
+        $code = Invoke-ProcessWithPause $aria2 $aArgs $targetFile 'download' $lbl
+        if ($code -eq 0 -and (Test-Path $targetFile) -and (Get-Item $targetFile).Length -ge 10KB -and -not (Test-IsHtml $targetFile)) {
+            return $true
+        }
+        if (-not (Test-Path "$targetFile.aria2") -and (Test-Path $targetFile)) {
+            $curAfter = (Get-Item $targetFile).Length
+            if ($curAfter -lt 1MB -or (Test-IsHtml $targetFile)) {
+                Remove-Item $targetFile -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {
+        if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
+        if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
+    }
+    return $false
+}
+
 function Get-WebFile($url, $outFile, $referer = '') {
     $tmp = "$outFile.part"
     $fName = [IO.Path]::GetFileName($outFile)
     $lastErr = ''
     $sendReferer = (-not [string]::IsNullOrWhiteSpace($referer)) -and ($url -notmatch 'sourceforge\.net')
     $realSizeBytes = [int64]0
-    if ($HasCurl) {
+    if ($HasCurl -and ((Test-Path $tmp) -or $script:CurrentToolExpectedMb -le 0)) {
         try {
-            $hArgs = @('-sIL', '--max-time', '12', '-A', 'Wget/1.21.4')
+            $hArgs = @('-sIL', '--max-time', '10', '-A', 'Wget/1.21.4')
             if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
             if ($sendReferer) { $hArgs += @('-e', $referer) }
             $hArgs += $url
@@ -613,6 +673,12 @@ function Get-WebFile($url, $outFile, $referer = '') {
                 if ($realMb -ge 5) { $script:CurrentToolExpectedMb = $realMb }
             }
         } catch {}
+    }
+    if ($UseAria2 -and ($outFile -notmatch 'ServiceUSB-aria2') -and ($script:CurrentToolExpectedMb -ge 8 -or $realSizeBytes -ge 8MB)) {
+        if (Invoke-Aria2Http $url $tmp $referer "Скачивание $fName (aria2c x$ParallelStreams)") {
+            Move-Item $tmp $outFile -Force
+            return
+        }
     }
     foreach ($agent in @('Wget/1.21.4', $UA)) {
         for ($attempt = 1; $attempt -le $RetryLimit; $attempt++) {
@@ -688,9 +754,9 @@ function Invoke-FastIsoDownload($url, $outFile, $referer = '') {
     $outDir = Split-Path $outFile -Parent
     $outName = Split-Path $outFile -Leaf
     New-Item -ItemType Directory $outDir -Force | Out-Null
-    if ($HasCurl) {
+    if ($HasCurl -and $script:CurrentToolExpectedMb -lt 50) {
         try {
-            $hArgs = @('-sIL', '--max-time', '15', '-A', 'Wget/1.21.4')
+            $hArgs = @('-sIL', '--max-time', '12', '-A', 'Wget/1.21.4')
             if ($HasSchannelCurl) { $hArgs += '--ssl-no-revoke' }
             $hArgs += $url
             $hdr = (& curl.exe @hArgs 2>$null) -join [Environment]::NewLine
@@ -702,39 +768,8 @@ function Invoke-FastIsoDownload($url, $outFile, $referer = '') {
         } catch {}
     }
     if ($UseAria2) {
-        try {
-            $aria2 = Ensure-Aria2
-            $hasAriaCtrl = Test-Path "$outFile.aria2"
-            if ((Test-Path $outFile) -and -not $hasAriaCtrl) {
-                $curLen = (Get-Item $outFile).Length
-                if ($curLen -lt 1MB -or (Test-IsHtml $outFile)) {
-                    Remove-Item $outFile -Force -ErrorAction SilentlyContinue
-                }
-            }
-            $allowOverwriteArg = if ($hasAriaCtrl) { '--allow-overwrite=false' } else { '--allow-overwrite=true' }
-            $aArgs = @(
-                "--dir=$outDir",
-                "--out=$outName",
-                '--continue=true',
-                $allowOverwriteArg,
-                '--auto-save-interval=5',
-                '--auto-file-renaming=false',
-                "--max-connection-per-server=$ParallelStreams",
-                "--split=$ParallelStreams",
-                '--max-tries=3',
-                '--retry-wait=3',
-                '--connect-timeout=25',
-                '--console-log-level=warn',
-                "-U", 'Wget/1.21.4',
-                $url
-            )
-            $code = Invoke-ProcessWithPause $aria2 $aArgs $outFile 'download' "Скачивание $outName (aria2c)"
-            if ($code -eq 0 -and (Test-Path $outFile) -and (Get-Item $outFile).Length -ge 50MB -and -not (Test-IsHtml $outFile)) {
-                return
-            }
-        } catch {
-            if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
-            if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
+        if ((Invoke-Aria2Http $url $outFile $referer "Скачивание $outName (aria2c x$ParallelStreams)") -and (Test-Path $outFile) -and (Get-Item $outFile).Length -ge 50MB) {
+            return
         }
     }
     if ((Test-Path $outFile) -and -not (Test-Path "$outFile.part") -and -not (Test-Path "$outFile.aria2") -and (Get-Item $outFile).Length -ge 5MB -and -not (Test-IsHtml $outFile)) {
@@ -1430,7 +1465,7 @@ function Invoke-Aria2Download($queryOrPage, $destDir, $toolName, $pickPattern = 
 
     if ($magnet) {
         $aria2 = Ensure-Aria2
-        $aArgs = @("--dir=$destDir", '--seed-time=0', "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--continue=true', '--allow-overwrite=false', '--auto-save-interval=5', '--console-log-level=warn', $magnet)
+        $aArgs = @("--dir=$destDir", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--bt-max-peers=120', "--max-concurrent-downloads=8", "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--min-split-size=1M', '--disk-cache=64M', '--file-allocation=none', '--max-overall-download-limit=0', '--continue=true', '--allow-overwrite=false', '--auto-save-interval=5', '--console-log-level=warn', $magnet)
         $code = Invoke-ProcessWithPause $aria2 $aArgs $destDir 'download' "Торрент aria2c: $toolName"
         if ($code -ne 0) { throw "aria2c завершился с кодом $code ($toolName)" }
     } elseif ($queryOrPage -match 'sergeistrelec' -or $toolName -match 'Strelec') {
@@ -2080,7 +2115,7 @@ foreach ($t in $tools) {
                         Say "  Официальный ESD-конвертер завершился ошибкой ($mctErr) — пробую торрент archive.org через aria2c..." 'Yellow'
                         $aria2 = Ensure-Aria2
                         New-Item -ItemType Directory $dest -Force | Out-Null
-                        $aArgs = @("--dir=$dest", '--seed-time=0', "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--continue=true', '--allow-overwrite=false', '--auto-save-interval=5', '--console-log-level=warn', $torUrl)
+                        $aArgs = @("--dir=$dest", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--bt-max-peers=120', "--max-concurrent-downloads=8", "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--min-split-size=1M', '--disk-cache=64M', '--file-allocation=none', '--max-overall-download-limit=0', '--continue=true', '--allow-overwrite=false', '--auto-save-interval=5', '--console-log-level=warn', $torUrl)
                         $tCode = Invoke-ProcessWithPause $aria2 $aArgs $dest 'download' "Торрент Windows $fw (aria2c)"
                         $torIso = Get-ChildItem $dest -Filter '*.iso' -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 1500MB -and $_.Name -match "(?i)win(?:dows)?[_\-\s]*$fw" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                         if ($tCode -eq 0 -and $torIso) {
@@ -2386,7 +2421,7 @@ function Invoke-DriverPackAutomation($targetRoot) {
                     default        { "Драйверпаки ($($rawMasks -join ', '))" }
                 }
                 Say "  Загрузка через aria2c: выбрано файлов — $($selectedIndices.Count)..." 'Cyan'
-                $dArgs = @("--dir=$appDir", "--select-file=$selArg", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--continue=true', '--auto-save-interval=5', "--max-connection-per-server=$ParallelStreams", '--console-log-level=warn')
+                $dArgs = @("--dir=$appDir", "--select-file=$selArg", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--bt-max-peers=120', "--max-concurrent-downloads=8", '--continue=true', '--auto-save-interval=5', '--disk-cache=64M', '--file-allocation=none', '--max-overall-download-limit=0', "--max-connection-per-server=$ParallelStreams", '--console-log-level=warn')
                 if ($indexOutArgs.Count -le 180) {
                     $dArgs += $indexOutArgs
                 }

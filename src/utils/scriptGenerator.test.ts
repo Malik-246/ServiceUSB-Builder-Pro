@@ -224,6 +224,12 @@ describe('scriptGenerator', () => {
     assert.match(bundle.buildPs1, /уже скачано до паузы/);
     assert.match(bundle.guiPs1, /Продолжение паузы/);
     assert.match(bundle.guiPs1, /_Builder\\session\.json/);
+    assert.match(bundle.buildPs1, /Invoke-Aria2Http/);
+    assert.match(bundle.buildPs1, /--min-split-size=1M/);
+    assert.match(bundle.buildPs1, /--disk-cache=64M/);
+    assert.match(bundle.buildPs1, /--file-allocation=none/);
+    assert.match(bundle.guiPs1, /x:Name="CmbStreams"/);
+    assert.equal(JSON.parse(bundle.toolsJson).engine.parallel_streams, 8);
   });
 });
 
