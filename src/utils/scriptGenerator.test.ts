@@ -217,6 +217,13 @@ describe('scriptGenerator', () => {
     assert.match(bundle.guiPs1, /MinHeight="142"/);
     assert.match(bundle.guiPs1, /x:Name="ExpBuildLog"/);
     assert.match(bundle.guiPs1, /Add_SizeChanged/);
+    assert.match(bundle.buildPs1, /Test-ToolPresentOnDisk/);
+    assert.match(bundle.buildPs1, /Get-ToolStoredDaysOld/);
+    assert.match(bundle.buildPs1, /--auto-save-interval=5/);
+    assert.match(bundle.buildPs1, /--allow-overwrite=false/);
+    assert.match(bundle.buildPs1, /уже скачано до паузы/);
+    assert.match(bundle.guiPs1, /Продолжение паузы/);
+    assert.match(bundle.guiPs1, /_Builder\\session\.json/);
   });
 });
 

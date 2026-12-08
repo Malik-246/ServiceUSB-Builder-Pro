@@ -1749,12 +1749,42 @@ try {
 
     function Refresh-ResumeBanner {
         $script:SavedSession = $null
-        if (Test-Path $SessionPath) {
+        $candidates = @($SessionPath)
+        $tCur = if ($TxtTarget.Text) { $TxtTarget.Text.Trim() } else { '' }
+        if ($tCur) {
+            $candidates += (Join-Path ($tCur.TrimEnd('\')) '_Builder\session.json')
+        }
+        if ('__LOCAL_DIR__') {
+            $candidates += (Join-Path '__LOCAL_DIR__' '_Builder\session.json')
+        }
+        try {
+            foreach ($v in @(Get-Volume | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter -and $_.Size -gt 1GB })) {
+                $candidates += "$($v.DriveLetter):\_Builder\session.json"
+            }
+        } catch {}
+
+        foreach ($candPath in ($candidates | Select-Object -Unique)) {
+            if (-not $candPath -or -not (Test-Path $candPath)) { continue }
             try {
-                $s = Get-Content $SessionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $s = Get-Content $candPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 if ($s.status -eq 'paused' -and $s.target) {
                     $script:SavedSession = $s
                     $LblResumeInfo.Text = "Пауза $($s.pausedAt) · Путь: $($s.target) · Выполнено: $($s.doneCount) из $($s.totalCount) ($($s.lastTool))"
+                    if ($script:BuildProcess -eq $null) {
+                        $script:IsSyncingUi = $true
+                        try {
+                            if ($s.mode -eq '4') {
+                                $CmbMode.SelectedIndex = 3
+                                $LblTargetTitle.Text = 'Папка для сохранения на ПК'
+                            } else {
+                                $CmbMode.SelectedIndex = 1
+                                $LblTargetTitle.Text = 'Целевой USB-диск (буква флешки)'
+                            }
+                            $TxtTarget.Text = [string]$s.target
+                        } finally {
+                            $script:IsSyncingUi = $false
+                        }
+                    }
                     if ($BrdResume.Visibility -ne [System.Windows.Visibility]::Visible) {
                         $BrdResume.Visibility = [System.Windows.Visibility]::Visible
                         Invoke-PanelReveal $BrdResume -8
@@ -2003,16 +2033,20 @@ try {
         $BtnRun.IsEnabled = $false
         $BtnPause.IsEnabled = $true
         $BtnCancel.IsEnabled = $true
-        $script:MaxPct = 0.0; Reset-Graphs
+        $initPct = 2
+        if ($isResumeRun -and $script:SavedSession -and [int]$script:SavedSession.totalCount -gt 0) {
+            $initPct = [int][Math]::Max(2, [Math]::Min(99, [Math]::Round(([double]$script:SavedSession.doneCount / [Math]::Max(1, [double]$script:SavedSession.totalCount)) * 100)))
+        }
+        $script:MaxPct = [double]$initPct; Reset-Graphs
         Set-ActiveNav 'build'
         $BrdBuildError.Visibility = [System.Windows.Visibility]::Collapsed
         $LblBuildError.Text = ''
-        $PrgBuild.Value = 2
+        $PrgBuild.Value = $initPct
         $PrgItem.Value = 0
-        $LblProgressPct.Text = '2%'
+        $LblProgressPct.Text = "$initPct%"
         $LblItemPct.Text = '0%'
-        $LblCurrentApp.Text = 'Инициализация сборщика...'
-        $LblCurrentStats.Text = 'Подготовка списка модулей и источников'
+        $LblCurrentApp.Text = if ($isResumeRun) { 'Возобновление сборки с места паузы...' } else { 'Инициализация сборщика...' }
+        $LblCurrentStats.Text = if ($isResumeRun) { 'Проверка уже скачанных файлов и .part/.aria2' } else { 'Подготовка списка модулей и источников' }
         $LblProgressTask.Text = 'Сборка запущена. Можно поставить на паузу или отменить в любой момент.'
         Update-StagePills 'prepare' 'running'
         Set-DownloadAnim $true
@@ -2030,7 +2064,7 @@ try {
     Refresh-CatalogList
     Update-CockpitStats
     Refresh-ResumeBanner
-    if ((($CmbMode.SelectedItem).Tag) -ne '4') {
+    if (-not $script:SavedSession -and ((($CmbMode.SelectedItem).Tag) -ne '4')) {
         AutoDetect-Usb | Out-Null
     }
 
@@ -2076,6 +2110,7 @@ try {
     $LstTools.AddHandler([System.Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [System.Windows.RoutedEventHandler]{ Update-CockpitStats })
 
     $CmbMode.Add_SelectionChanged({
+        if ($script:IsSyncingUi) { return }
         $m = ($CmbMode.SelectedItem).Tag
         if ($m -eq '4') {
             $LblTargetTitle.Text = 'Папка для сохранения на ПК'
@@ -2153,6 +2188,10 @@ try {
     })
 
     $BtnDiscardSession.Add_Click({
+        if ($script:SavedSession -and $script:SavedSession.target) {
+            $tSess = Join-Path ($script:SavedSession.target.ToString().TrimEnd('\')) '_Builder\session.json'
+            if (Test-Path $tSess) { Remove-Item $tSess -Force -ErrorAction SilentlyContinue }
+        }
         if (Test-Path $SessionPath) { Remove-Item $SessionPath -Force -ErrorAction SilentlyContinue }
         Refresh-ResumeBanner
         $LblProgressTask.Text = 'Сохранённый чекпоинт паузы сброшен.'
@@ -2162,13 +2201,42 @@ try {
         if ($script:SavedSession) {
             $rMode = if ($script:SavedSession.mode -eq '4') { '4' } else { '2' }
             $rTarget = [string]$script:SavedSession.target
-            $CmbMode.SelectedIndex = if ($rMode -eq '4') { 3 } else { 1 }
-            $TxtTarget.Text = $rTarget
+            $script:IsSyncingUi = $true
+            try {
+                $CmbMode.SelectedIndex = if ($rMode -eq '4') { 3 } else { 1 }
+                $TxtTarget.Text = $rTarget
+            } finally { $script:IsSyncingUi = $false }
             Start-BuilderProcess $rMode $rTarget $true
         }
     })
 
     $BtnRun.Add_Click({
+        if ($script:SavedSession -ne $null -and $script:SavedSession.status -eq 'paused') {
+            $ans = [System.Windows.MessageBox]::Show(
+                "Обнаружена приостановленная сборка ($($script:SavedSession.doneCount) из $($script:SavedSession.totalCount), путь: $($script:SavedSession.target)).`n`nПродолжить с места паузы?`n• Да — продолжить с места остановки (скачанные и .part/.aria2 файлы сохранятся)`n• Нет — сбросить паузу и начать заново`n• Отмена — не запускать",
+                'ServiceUSB Builder PRO — Продолжение паузы',
+                'YesNoCancel',
+                'Question'
+            )
+            if ($ans -eq [System.Windows.MessageBoxResult]::Cancel) { return }
+            if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
+                $rMode = if ($script:SavedSession.mode -eq '4') { '4' } else { '2' }
+                $rTarget = [string]$script:SavedSession.target
+                $script:IsSyncingUi = $true
+                try {
+                    $CmbMode.SelectedIndex = if ($rMode -eq '4') { 3 } else { 1 }
+                    $TxtTarget.Text = $rTarget
+                } finally { $script:IsSyncingUi = $false }
+                Start-BuilderProcess $rMode $rTarget $true
+                return
+            }
+            if ($script:SavedSession.target) {
+                $tSess = Join-Path ($script:SavedSession.target.ToString().TrimEnd('\')) '_Builder\session.json'
+                if (Test-Path $tSess) { Remove-Item $tSess -Force -ErrorAction SilentlyContinue }
+            }
+            if (Test-Path $SessionPath) { Remove-Item $SessionPath -Force -ErrorAction SilentlyContinue }
+            Refresh-ResumeBanner
+        }
         $selectedMode = ($CmbMode.SelectedItem).Tag
         $targetVal = $TxtTarget.Text.Trim()
         Start-BuilderProcess $selectedMode $targetVal $false

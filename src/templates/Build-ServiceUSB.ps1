@@ -598,6 +598,7 @@ function Get-WebFile($url, $outFile, $referer = '') {
     $fName = [IO.Path]::GetFileName($outFile)
     $lastErr = ''
     $sendReferer = (-not [string]::IsNullOrWhiteSpace($referer)) -and ($url -notmatch 'sourceforge\.net')
+    $realSizeBytes = [int64]0
     if ($HasCurl) {
         try {
             $hArgs = @('-sIL', '--max-time', '12', '-A', 'Wget/1.21.4')
@@ -607,7 +608,8 @@ function Get-WebFile($url, $outFile, $referer = '') {
             $hdr = (& curl.exe @hArgs 2>$null) -join [Environment]::NewLine
             $lens = [regex]::Matches($hdr, '(?im)^content-length:\s*(\d+)')
             if ($lens.Count -gt 0) {
-                $realMb = [Math]::Round([double]$lens[$lens.Count - 1].Groups[1].Value / 1MB, 1)
+                $realSizeBytes = [int64]$lens[$lens.Count - 1].Groups[1].Value
+                $realMb = [Math]::Round([double]$realSizeBytes / 1MB, 1)
                 if ($realMb -ge 5) { $script:CurrentToolExpectedMb = $realMb }
             }
         } catch {}
@@ -630,6 +632,10 @@ function Get-WebFile($url, $outFile, $referer = '') {
                     $curlArgs += @('-o', $tmp, $url)
                     $code = Invoke-ProcessWithPause 'curl.exe' $curlArgs $tmp 'download' "Скачивание $fName"
                     if ($code -ne 0) {
+                        if ($code -eq 33 -and (Test-Path $tmp) -and $realSizeBytes -gt 0 -and ((Get-Item $tmp).Length -eq $realSizeBytes) -and -not (Test-IsHtml $tmp)) {
+                            Move-Item $tmp $outFile -Force
+                            return
+                        }
                         if (($code -eq 33 -or $code -eq 22) -and (Test-Path $tmp)) {
                             Remove-Item $tmp -Force
                         }
@@ -698,11 +704,20 @@ function Invoke-FastIsoDownload($url, $outFile, $referer = '') {
     if ($UseAria2) {
         try {
             $aria2 = Ensure-Aria2
+            $hasAriaCtrl = Test-Path "$outFile.aria2"
+            if ((Test-Path $outFile) -and -not $hasAriaCtrl) {
+                $curLen = (Get-Item $outFile).Length
+                if ($curLen -lt 1MB -or (Test-IsHtml $outFile)) {
+                    Remove-Item $outFile -Force -ErrorAction SilentlyContinue
+                }
+            }
+            $allowOverwriteArg = if ($hasAriaCtrl) { '--allow-overwrite=false' } else { '--allow-overwrite=true' }
             $aArgs = @(
                 "--dir=$outDir",
                 "--out=$outName",
                 '--continue=true',
-                '--allow-overwrite=true',
+                $allowOverwriteArg,
+                '--auto-save-interval=5',
                 '--auto-file-renaming=false',
                 "--max-connection-per-server=$ParallelStreams",
                 "--split=$ParallelStreams",
@@ -721,6 +736,9 @@ function Invoke-FastIsoDownload($url, $outFile, $referer = '') {
             if ($_.Exception.Message -eq '__CANCEL_REQUESTED__') { throw '__CANCEL_REQUESTED__' }
             if ($_.Exception.Message -eq '__PAUSE_REQUESTED__')  { throw '__PAUSE_REQUESTED__' }
         }
+    }
+    if ((Test-Path $outFile) -and -not (Test-Path "$outFile.part") -and -not (Test-Path "$outFile.aria2") -and (Get-Item $outFile).Length -ge 5MB -and -not (Test-IsHtml $outFile)) {
+        Move-Item $outFile "$outFile.part" -Force -ErrorAction SilentlyContinue
     }
     Get-WebFile $url $outFile $referer
 }
@@ -1011,23 +1029,39 @@ function Invoke-MicrosoftEsdToIso($winVer, $lang, $destDir, $toolName) {
     $esdWork = Get-SafeEsdWorkDir "ServiceUSB-esd-dl-$winVer"
     $esdName = if ($esdInfo.FileName) { $esdInfo.FileName } else { "Win${winVer}_x64_$($esdInfo.LangCode).esd" }
     $esdPath = Join-Path $esdWork $esdName
-    Say "  Качаю официальный Microsoft ESD ($($esdInfo.LangCode)) с dl.delivery.mp.microsoft.com..." 'Cyan'
-    Invoke-FastIsoDownload $esdInfo.Url $esdPath
-    Unblock-File -Path $esdPath -ErrorAction SilentlyContinue
-
-    if ($esdInfo.Sha1) {
-        try {
-            Say '  Проверяю контрольную сумму SHA-1 ESD...' 'DarkGray'
-            $sha1Actual = (Get-FileHash -Path $esdPath -Algorithm SHA1).Hash.ToLowerInvariant()
-            $sha1Want = $esdInfo.Sha1.Trim().ToLowerInvariant()
-            if ($sha1Actual -and $sha1Want -and $sha1Actual -ne $sha1Want) {
-                Remove-Item $esdPath -Force -ErrorAction SilentlyContinue
-                throw "SHA-1 ESD не совпал (ожидался $sha1Want, получен $sha1Actual)"
-            }
-            Say "  [SHA-1 ESD OK] $($sha1Actual.Substring(0, 12))..." 'DarkGray'
-        } catch {
-            if ($_.Exception.Message -match 'SHA-1') { throw }
+    $esdAlreadyReady = $false
+    if ((Test-Path $esdPath) -and -not (Test-Path "$esdPath.aria2") -and -not (Test-Path "$esdPath.part") -and (Get-Item $esdPath).Length -ge 2GB) {
+        if ($esdInfo.Sha1) {
+            try {
+                $sha1Cached = (Get-FileHash -Path $esdPath -Algorithm SHA1).Hash.ToLowerInvariant()
+                if ($sha1Cached -eq $esdInfo.Sha1.Trim().ToLowerInvariant()) {
+                    $esdAlreadyReady = $true
+                    Say "  Найден готовый кэш Microsoft ESD ($esdName) — пропускаю повторную загрузку." 'DarkGreen'
+                }
+            } catch {}
         }
+    }
+    if (-not $esdAlreadyReady) {
+        Say "  Качаю официальный Microsoft ESD ($($esdInfo.LangCode)) с dl.delivery.mp.microsoft.com..." 'Cyan'
+        Invoke-FastIsoDownload $esdInfo.Url $esdPath
+        Unblock-File -Path $esdPath -ErrorAction SilentlyContinue
+
+        if ($esdInfo.Sha1) {
+            try {
+                Say '  Проверяю контрольную сумму SHA-1 ESD...' 'DarkGray'
+                $sha1Actual = (Get-FileHash -Path $esdPath -Algorithm SHA1).Hash.ToLowerInvariant()
+                $sha1Want = $esdInfo.Sha1.Trim().ToLowerInvariant()
+                if ($sha1Actual -and $sha1Want -and $sha1Actual -ne $sha1Want) {
+                    Remove-Item $esdPath -Force -ErrorAction SilentlyContinue
+                    throw "SHA-1 ESD не совпал (ожидался $sha1Want, получен $sha1Actual)"
+                }
+                Say "  [SHA-1 ESD OK] $($sha1Actual.Substring(0, 12))..." 'DarkGray'
+            } catch {
+                if ($_.Exception.Message -match 'SHA-1') { throw }
+            }
+        }
+    } else {
+        Unblock-File -Path $esdPath -ErrorAction SilentlyContinue
     }
 
     $toolDir = Ensure-EsdDecrypter
@@ -1396,7 +1430,7 @@ function Invoke-Aria2Download($queryOrPage, $destDir, $toolName, $pickPattern = 
 
     if ($magnet) {
         $aria2 = Ensure-Aria2
-        $aArgs = @("--dir=$destDir", '--seed-time=0', "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--continue=true', '--console-log-level=warn', $magnet)
+        $aArgs = @("--dir=$destDir", '--seed-time=0', "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--continue=true', '--allow-overwrite=false', '--auto-save-interval=5', '--console-log-level=warn', $magnet)
         $code = Invoke-ProcessWithPause $aria2 $aArgs $destDir 'download' "Торрент aria2c: $toolName"
         if ($code -ne 0) { throw "aria2c завершился с кодом $code ($toolName)" }
     } elseif ($queryOrPage -match 'sergeistrelec' -or $toolName -match 'Strelec') {
@@ -1754,15 +1788,134 @@ if (Test-Path $stateFile) {
 $work  = Join-Path $env:TEMP 'ServiceUSB-work'
 New-Item -ItemType Directory $work -Force | Out-Null
 
+function Test-ToolPresentOnDisk($t, $dest, $state) {
+    if (-not (Test-Path $dest)) { return $false }
+    $artifactKey = "__file__:$($t.name)"
+    $recordedArtifact = if ($state.ContainsKey($artifactKey)) { [string]$state[$artifactKey] } else { '' }
+    $ttype = [string]$t.type
+    if ($recordedArtifact) {
+        $artPath = Join-Path $dest $recordedArtifact
+        if (Test-Path $artPath) {
+            $itemObj = Get-Item $artPath -ErrorAction SilentlyContinue
+            if ($itemObj) {
+                if ($itemObj.PSIsContainer) {
+                    if (@(Get-ChildItem $artPath -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 1KB }).Count -gt 0) { return $true }
+                } else {
+                    $minSize = if ($ttype -eq 'fido') { 1500MB } else { 10KB }
+                    if ($itemObj.Length -ge $minSize -and ($itemObj.Extension -notin @('.part', '.aria2', '.tmp'))) { return $true }
+                }
+            }
+        }
+    }
+    if ($ttype -eq 'fido') {
+        $fw = if ($t.fido_win) { [string]$t.fido_win } else { '11' }
+        $marker = [string]$state[$t.name]
+        if ($marker -match '^Fido-\d+-(.+\.iso)$') {
+            $fPath = Join-Path $dest $Matches[1]
+            if ((Test-Path $fPath) -and (Get-Item $fPath).Length -ge 1500MB) { return $true }
+        }
+        return (@(Get-ChildItem $dest -Filter '*.iso' -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 1500MB -and $_.Name -match "(?i)win(?:dows)?[_\-\s]*$fw" }).Count -gt 0)
+    }
+    if ($ttype -eq 'office') {
+        return (Test-Path (Join-Path $dest 'Office\Data'))
+    }
+    if ($ttype -eq 'winget') {
+        $marker = [string]$state[$t.name]
+        if ($marker -like 'winget:*') {
+            $wgEntry = ($marker -replace '^winget:', '').Trim()
+            if ($wgEntry -match '^(.+) \(распаковано\)$') {
+                $sub = Join-Path $dest $Matches[1]
+                return ((Test-Path $sub) -and @(Get-ChildItem $sub -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 1KB }).Count -gt 0)
+            } elseif ($wgEntry) {
+                $fp = Join-Path $dest $wgEntry
+                return ((Test-Path $fp) -and (Get-Item $fp).Length -ge 10KB)
+            }
+        }
+        return $false
+    }
+    if ($ttype -eq 'aria2') {
+        $pickPat = if ($t.pick) { [string]$t.pick } else { '*.iso' }
+        return (@(Get-ChildItem $dest -Filter $pickPat -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 50MB -and $_.Name -notmatch '^HBCD_PE' }).Count -gt 0)
+    }
+    if ($t.extract) {
+        if ($t.pick) {
+            return (@(Get-ChildItem $dest -Filter $t.pick -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 10KB }).Count -gt 0)
+        }
+        $subDir = Join-Path $dest $t.name
+        return ((Test-Path $subDir) -and @(Get-ChildItem $subDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 1KB }).Count -gt 0)
+    }
+    if ($t.file) {
+        $fp = Join-Path $dest ([string]$t.file)
+        return ((Test-Path $fp) -and (Get-Item $fp).Length -ge 10KB)
+    }
+    if ($ttype -eq 'ninite') {
+        return (@(Get-ChildItem $dest -Filter 'Ninite*.exe' -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 10KB }).Count -gt 0)
+    }
+    $hintPat = if ($t.asset) { [string]$t.asset } elseif ($t.regex) { ([string]$t.regex -split '/')[-1] } else { '' }
+    if ($hintPat) {
+        $matchedFiles = @(Get-ChildItem $dest -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Extension -notin @('.part', '.aria2', '.txt', '.cmd', '.xml', '.log') -and $_.Length -ge 10KB -and ($_.Name -match $hintPat -or $_.Name -match [regex]::Escape($t.name.Split(' ')[0]))
+        })
+        if ($matchedFiles.Count -gt 0) { return $true }
+    }
+    return $false
+}
+
+function Get-ToolStoredDaysOld($t, $dest, $state) {
+    $dateKey = "__date__:$($t.name)"
+    $dStr = if ($state.ContainsKey($dateKey)) { [string]$state[$dateKey] } else { '' }
+    if ($dStr -match '^(\d{4}-\d{2}-\d{2})$') {
+        try { return ((Get-Date) - [datetime]$Matches[1]).TotalDays } catch {}
+    }
+    $marker = [string]$state[$t.name]
+    if ($marker -match ':(\d{4}-\d{2}-\d{2})') {
+        try { return ((Get-Date) - [datetime]$Matches[1]).TotalDays } catch {}
+    }
+    $artKey = "__file__:$($t.name)"
+    if ($state.ContainsKey($artKey) -and $state[$artKey]) {
+        $ap = Join-Path $dest ([string]$state[$artKey])
+        if (Test-Path $ap) {
+            try { return ((Get-Date) - (Get-Item $ap).LastWriteTime).TotalDays } catch {}
+        }
+    }
+    if ($t.type -eq 'fido' -and (Test-Path $dest)) {
+        $fw = if ($t.fido_win) { [string]$t.fido_win } else { '11' }
+        $isoItem = Get-ChildItem $dest -Filter '*.iso' -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 1500MB -and $_.Name -match "(?i)win(?:dows)?[_\-\s]*$fw" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($isoItem) {
+            try { return ((Get-Date) - $isoItem.LastWriteTime).TotalDays } catch {}
+        }
+    }
+    if (Test-Path $stateFile) {
+        try { return ((Get-Date) - (Get-Item $stateFile).LastWriteTime).TotalDays } catch {}
+    }
+    return 999
+}
+
 $tools   = @($cfg.tools | Where-Object { $_.enabled })
 $script:TotalToolsCount = $tools.Count
 $ok = @(); $skipped = @(); $failed = @(); $manual = @()
+
+if (-not $Resume -and ($Mode -eq '2' -or $Mode -eq '4')) {
+    $targetSessPath = Join-Path $stateDir 'session.json'
+    foreach ($candSess in @($targetSessPath, $HereSession)) {
+        if (Test-Path $candSess) {
+            try {
+                $cs = Get-Content $candSess -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($cs.status -eq 'paused' -and $cs.target -and ($cs.target.Trim().TrimEnd('\') -ieq $Target.Trim().TrimEnd('\'))) {
+                    $Resume = $true
+                    break
+                }
+            } catch {}
+        }
+    }
+}
 
 Title "Сборка в $Target (позиций: $($tools.Count), докачка: $ResumeCurl)"
 Say "  Подсказка: нажмите [P] для паузы, [Esc] для отмены — или кнопки в окне Studio." 'DarkGray'
 
 $i = 0
 $lastToolName = ''
+$todayStamp = Get-Date -Format 'yyyy-MM-dd'
 foreach ($t in $tools) {
     if (Test-CancelRequested) { break }
     if (Test-PauseRequested)  { break }
@@ -1773,22 +1926,48 @@ foreach ($t in $tools) {
     $script:CurrentToolExpectedMb = if ($t.size_mb) { [double]$t.size_mb } else { 0 }
     $script:CurrentDoneCount = ($ok.Count + $skipped.Count)
     $pct = [int]((($i - 1) / [Math]::Max(1, $tools.Count)) * 100)
-    Write-Progress -Activity 'Сборка ServiceUSB' -Status "[$i/$($tools.Count)] $($t.name) (P = пауза, Esc = отмена)" -PercentComplete $pct
-    Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' "Поиск источника ($($t.type))" 0 $script:CurrentToolExpectedMb 0 5 $script:LastErrorMsg
-    Save-SessionCheckpoint $Target $Mode 'running' $script:CurrentDoneCount $tools.Count $t.name
 
     $dest = Join-Path $Target $t.folder
     Say ("`n[{0}/{1}] {2} ({3})" -f $i, $tools.Count, $t.name, $t.type) 'Cyan'
 
     if ($t.type -eq 'manual') { $manual += $t; Say '  вручную — добавлю в итоговый список' 'DarkYellow'; continue }
 
+    $existingMarker = if ($state.ContainsKey($t.name)) { [string]$state[$t.name] } else { '' }
+    if ($Resume -and $existingMarker) {
+        $allowSkipAlways = $true
+        if ($t.always) {
+            $ageDaysAlways = Get-ToolStoredDaysOld $t $dest $state
+            $allowSkipAlways = ($ageDaysAlways -lt 2)
+        }
+        if ($allowSkipAlways -and (Test-ToolPresentOnDisk $t $dest $state)) {
+            Say "  уже скачано до паузы ($existingMarker) — пропускаю" 'DarkGreen'
+            $skipped += $t.name
+            Write-GuiStatus $Target $pct $t.name ($ok.Count + $skipped.Count) $tools.Count 'running' 'install' "Уже скачано ($($t.name))" 0 0 0 100 $script:LastErrorMsg
+            continue
+        }
+    }
+
+    Write-Progress -Activity 'Сборка ServiceUSB' -Status "[$i/$($tools.Count)] $($t.name) (P = пауза, Esc = отмена)" -PercentComplete $pct
+    Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' "Поиск источника ($($t.type))" 0 $script:CurrentToolExpectedMb 0 5 $script:LastErrorMsg
+    Save-SessionCheckpoint $Target $Mode 'running' $script:CurrentDoneCount $tools.Count $t.name
+
     try {
         if ($t.type -eq 'winget') {
+            if (-not $t.always -and ($existingMarker -like 'winget:*') -and (Test-ToolPresentOnDisk $t $dest $state)) {
+                $wgAge = Get-ToolStoredDaysOld $t $dest $state
+                if ($wgAge -lt $RefreshDays) {
+                    Say "  уже актуально ($existingMarker)" 'DarkGreen'
+                    $skipped += $t.name
+                    continue
+                }
+            }
             $refPg = if ($t.page) { [string]$t.page } else { '' }
             Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'download' "Winget: $($t.winget_id)" 0 $script:CurrentToolExpectedMb 0 15 $script:LastErrorMsg
             $wgFile = Invoke-WingetTool $t.winget_id $dest $refPg ([bool]$t.extract)
             Write-ToolNote $t $dest
             $state[$t.name] = "winget:$wgFile"
+            $state["__file__:$($t.name)"] = if ($wgFile -match '^(.+) \(распаковано\)$') { $Matches[1] } else { $wgFile }
+            $state["__date__:$($t.name)"] = $todayStamp
             $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
             Say "  готово ($wgFile)" 'Green'
             $ok += $t.name
@@ -1796,10 +1975,21 @@ foreach ($t in $tools) {
         }
 
         if ($t.type -eq 'aria2') {
+            if (-not $t.always -and ($existingMarker -match '^aria2:') -and (Test-ToolPresentOnDisk $t $dest $state)) {
+                $arAge = Get-ToolStoredDaysOld $t $dest $state
+                if ($arAge -lt $RefreshDays) {
+                    Say "  уже актуально ($existingMarker)" 'DarkGreen'
+                    $skipped += $t.name
+                    continue
+                }
+            }
             if ($UseAria2) {
                 $pickPat = if ($t.pick) { [string]$t.pick } else { '*.iso' }
                 Invoke-Aria2Download $t.page $dest $t.name $pickPat
-                $state[$t.name] = "aria2:$(Get-Date -Format 'yyyy-MM-dd')"
+                $savedAria = Get-ChildItem $dest -Filter $pickPat -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 50MB -and $_.Name -notmatch '^HBCD_PE' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                $state[$t.name] = "aria2:$todayStamp"
+                if ($savedAria) { $state["__file__:$($t.name)"] = $savedAria.Name }
+                $state["__date__:$($t.name)"] = $todayStamp
                 $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
                 Say '  готово' 'Green'
                 $ok += $t.name
@@ -1817,6 +2007,8 @@ foreach ($t in $tools) {
             $hasData = Test-Path (Join-Path $dest 'Office\Data')
             if ($hasData -and ($state[$t.name] -eq $officeMarker) -and -not $t.always) {
                 Write-OfficeLauncherFiles $pidVal $chVal $dest $t.name
+                $state["__file__:$($t.name)"] = 'Office'
+                $state["__date__:$($t.name)"] = $todayStamp
                 Say "  офлайн-пакет уже скачан ($officeMarker), скрипты запуска обновлены" 'DarkGreen'
                 $skipped += $t.name
                 continue
@@ -1824,6 +2016,8 @@ foreach ($t in $tools) {
             Invoke-OfficeOfflineDownload $pidVal $chVal $dest $t.name
             Write-ToolNote $t $dest
             $state[$t.name] = $officeMarker
+            $state["__file__:$($t.name)"] = 'Office'
+            $state["__date__:$($t.name)"] = $todayStamp
             $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
             Say '  полный офлайн-пакет Office готов' 'Green'
             $ok += $t.name
@@ -1832,9 +2026,17 @@ foreach ($t in $tools) {
 
         $info = $null
         if ($t.type -eq 'fido') {
-            Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' 'Запрос прямой ссылки Microsoft (Fido)' 0 $script:CurrentToolExpectedMb 0 8 $script:LastErrorMsg
             $fw = if ($t.fido_win) { $t.fido_win } else { '11' }
             $fl = if ($t.fido_lang) { $t.fido_lang } else { 'Russian' }
+            if (-not $t.always -and ($existingMarker -match "^(?:mct-esd:${fw}:|Fido-${fw}-|torrent:${fw})") -and (Test-ToolPresentOnDisk $t $dest $state)) {
+                $fAge = Get-ToolStoredDaysOld $t $dest $state
+                if ($fAge -lt $RefreshDays) {
+                    Say "  уже актуально ($existingMarker)" 'DarkGreen'
+                    $skipped += $t.name
+                    continue
+                }
+            }
+            Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'prepare' 'Запрос прямой ссылки Microsoft (Fido)' 0 $script:CurrentToolExpectedMb 0 8 $script:LastErrorMsg
             $info = Get-FidoWindowsUrl $fw $fl
             if (-not $info) {
                 $langCode = if ($fl -match 'Russian|ru') { 'ru-ru' } else { 'en-us' }
@@ -1850,6 +2052,8 @@ foreach ($t in $tools) {
                     $mctRes = Invoke-MicrosoftEsdToIso $fw $fl $dest $t.name
                     if ($t.note) { $t.note | Set-Content (Join-Path $dest "$($t.name) - прочти.txt") -Encoding UTF8 }
                     $state[$t.name] = $mctRes.Version
+                    $state["__file__:$($t.name)"] = $mctRes.File
+                    $state["__date__:$($t.name)"] = $todayStamp
                     $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
                     Write-GuiStatus $Target ([int](($i / [Math]::Max(1, $tools.Count)) * 100)) $t.name ($ok.Count + $skipped.Count + 1) $tools.Count 'running' 'install' "Установлено на диск ($($mctRes.File))" $script:CurrentToolExpectedMb $script:CurrentToolExpectedMb 0 100 $script:LastErrorMsg
                     Say "  готово ($($mctRes.File))" 'Green'
@@ -1876,10 +2080,13 @@ foreach ($t in $tools) {
                         Say "  Официальный ESD-конвертер завершился ошибкой ($mctErr) — пробую торрент archive.org через aria2c..." 'Yellow'
                         $aria2 = Ensure-Aria2
                         New-Item -ItemType Directory $dest -Force | Out-Null
-                        $aArgs = @("--dir=$dest", '--seed-time=0', "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--continue=true', '--console-log-level=warn', $torUrl)
+                        $aArgs = @("--dir=$dest", '--seed-time=0', "--max-connection-per-server=$ParallelStreams", "--split=$ParallelStreams", '--continue=true', '--allow-overwrite=false', '--auto-save-interval=5', '--console-log-level=warn', $torUrl)
                         $tCode = Invoke-ProcessWithPause $aria2 $aArgs $dest 'download' "Торрент Windows $fw (aria2c)"
-                        if ($tCode -eq 0 -and @(Get-ChildItem $dest -Filter '*.iso' -File -ErrorAction SilentlyContinue).Count -gt 0) {
+                        $torIso = Get-ChildItem $dest -Filter '*.iso' -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -ge 1500MB -and $_.Name -match "(?i)win(?:dows)?[_\-\s]*$fw" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                        if ($tCode -eq 0 -and $torIso) {
                             $state[$t.name] = "torrent:$fw"
+                            $state["__file__:$($t.name)"] = $torIso.Name
+                            $state["__date__:$($t.name)"] = $todayStamp
                             $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
                             Say "  готово (торрент ISO)" 'Green'
                             $ok += $t.name
@@ -1941,17 +2148,21 @@ foreach ($t in $tools) {
         $expectedSha = if ($t.sha256) { [string]$t.sha256 } elseif ($info.Sha256) { [string]$info.Sha256 } else { '' }
         [void](Test-DownloadedFileIntegrity $dl $expectedSha)
 
+        $savedArtRel = $info.File
         if ($isArchive) {
             $ex = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($info.File))
             Expand-AnyArchive $dl $ex
             Write-GuiStatus $Target $pct $t.name $script:CurrentDoneCount $tools.Count 'running' 'install' "Копирование файлов $($t.name)" $script:CurrentToolExpectedMb $script:CurrentToolExpectedMb 0 92 $script:LastErrorMsg
             if ($t.pick) {
-                Get-ChildItem $ex -Recurse -File -Filter $t.pick | ForEach-Object { Copy-Item $_.FullName $dest -Force }
+                $pickedList = @(Get-ChildItem $ex -Recurse -File -Filter $t.pick)
+                foreach ($pf in $pickedList) { Copy-Item $pf.FullName $dest -Force }
+                if ($pickedList.Count -gt 0) { $savedArtRel = $pickedList[0].Name }
             } else {
                 $sub = Join-Path $dest $t.name
                 if (Test-Path $sub) { Remove-Item $sub -Recurse -Force }
                 New-Item -ItemType Directory $sub -Force | Out-Null
                 Copy-Item (Join-Path $ex '*') $sub -Recurse -Force
+                $savedArtRel = $t.name
             }
             Remove-Item $ex -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item $dl -Force -ErrorAction SilentlyContinue
@@ -1959,6 +2170,8 @@ foreach ($t in $tools) {
 
         Write-ToolNote $t $dest
         $state[$t.name] = $info.Version
+        $state["__file__:$($t.name)"] = $savedArtRel
+        $state["__date__:$($t.name)"] = $todayStamp
         $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
         Write-GuiStatus $Target ([int](($i / [Math]::Max(1, $tools.Count)) * 100)) $t.name ($ok.Count + $skipped.Count + 1) $tools.Count 'running' 'install' "Установлено на диск" $script:CurrentToolExpectedMb $script:CurrentToolExpectedMb 0 100 $script:LastErrorMsg
         Say '  готово' 'Green'
@@ -1980,6 +2193,8 @@ foreach ($t in $tools) {
                 $refPg = if ($t.page) { [string]$t.page } else { '' }
                 $fbFile = Invoke-WingetTool $t.winget_id $dest $refPg ([bool]$t.extract)
                 $state[$t.name] = "winget:$fbFile"
+                $state["__file__:$($t.name)"] = if ($fbFile -match '^(.+) \(распаковано\)$') { $Matches[1] } else { $fbFile }
+                $state["__date__:$($t.name)"] = $todayStamp
                 $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
                 Say "  готово через резервный winget ($fbFile)" 'Green'
                 $ok += $t.name
@@ -2171,7 +2386,7 @@ function Invoke-DriverPackAutomation($targetRoot) {
                     default        { "Драйверпаки ($($rawMasks -join ', '))" }
                 }
                 Say "  Загрузка через aria2c: выбрано файлов — $($selectedIndices.Count)..." 'Cyan'
-                $dArgs = @("--dir=$appDir", "--select-file=$selArg", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--continue=true', "--max-connection-per-server=$ParallelStreams", '--console-log-level=warn')
+                $dArgs = @("--dir=$appDir", "--select-file=$selArg", '--seed-time=0', '--enable-dht=true', '--bt-enable-lpd=true', '--enable-peer-exchange=true', '--continue=true', '--auto-save-interval=5', "--max-connection-per-server=$ParallelStreams", '--console-log-level=warn')
                 if ($indexOutArgs.Count -le 180) {
                     $dArgs += $indexOutArgs
                 }
