@@ -2841,8 +2841,8 @@ try {
         Check-GitHubUpdatesAsync $false
     }
 
+    $Window.Add_Closed({ try { $script:DiskShared.Stop = $true } catch {} })
     $Window.Add_Closing({
-        try { $script:DiskShared.Stop = $true } catch {}
         param($s, $e)
         if ($script:BuildProcess -ne $null -and -not $script:BuildProcess.HasExited) {
             $r = [System.Windows.MessageBox]::Show('Сборка ещё идёт. Остановить её и закрыть программу?', 'ServiceUSB Builder PRO', 'YesNo', 'Question')
