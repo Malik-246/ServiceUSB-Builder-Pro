@@ -1770,6 +1770,7 @@ try {
 
     function Refresh-ResumeBanner {
         $script:SavedSession = $null
+        if ($script:BuildProcess -ne $null) { $BrdResume.Visibility = [System.Windows.Visibility]::Collapsed; return }
         $candidates = @($SessionPath)
         $tCur = if ($TxtTarget.Text) { $TxtTarget.Text.Trim() } else { '' }
         if ($tCur) {
