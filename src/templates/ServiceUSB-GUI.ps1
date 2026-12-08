@@ -2025,6 +2025,7 @@ try {
 
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = (Join-Path $PSHOME 'powershell.exe')
+        try { if ($CurrentExePath -and ([IO.Path]::GetFileName($CurrentExePath) -ieq 'ServiceUSB-Studio.exe') -and (Test-Path $CurrentExePath)) { $psi.FileName = $CurrentExePath } } catch {}
         $psi.Arguments = ($callArgs -join ' ')
         $psi.WorkingDirectory = $Here
         $psi.UseShellExecute = $false
@@ -2508,25 +2509,51 @@ try {
         return [Math]::Max(0.0, ([double]($rx - [int64]$first[1])) / 1MB / $dt)
     }
 
+    # Счётчик диска читается в фоновом потоке: при загруженной флешке NextValue() может блокироваться на секунды
+    $script:DiskShared = [hashtable]::Synchronized(@{ Drive = ''; Mb = 0.0; Ok = $false; Stop = $false })
+    $script:DiskWorker = $null
+    function Start-DiskWorker {
+        if ($script:DiskWorker -ne $null) { return }
+        try {
+            $rs = [runspacefactory]::CreateRunspace()
+            $rs.Open()
+            $ps = [powershell]::Create()
+            $ps.Runspace = $rs
+            [void]$ps.AddScript({
+                param($sh)
+                $ctr = $null; $inst = ''
+                while (-not $sh.Stop) {
+                    try {
+                        $d = [string]$sh.Drive
+                        if ($d -match '^[A-Za-z]:') {
+                            $i = $d.Substring(0, 1).ToUpper() + ':'
+                            if ($i -ne $inst) {
+                                if ($ctr) { try { $ctr.Dispose() } catch {} }
+                                $ctr = New-Object System.Diagnostics.PerformanceCounter('LogicalDisk', 'Disk Write Bytes/sec', $i)
+                                [void]$ctr.NextValue()
+                                $inst = $i
+                                $sh.Ok = $false
+                            } else {
+                                $sh.Mb = [Math]::Round($ctr.NextValue() / 1MB, 2)
+                                $sh.Ok = $true
+                            }
+                        } else { $sh.Ok = $false }
+                    } catch { $sh.Ok = $false; $inst = '' }
+                    Start-Sleep -Milliseconds 1000
+                }
+            }).AddArgument($script:DiskShared)
+            [void]$ps.BeginInvoke()
+            $script:DiskWorker = $ps
+        } catch { $script:DiskWorker = $null }
+    }
+
     function Get-DiskWriteMbps {
+        Start-DiskWorker
         $d = [string]$script:LastWriteDrive
         if ($d -notmatch '^[A-Za-z]:') { $d = [string]$script:LastTarget }
-        if ($d -notmatch '^[A-Za-z]:') { return $null }
-        $inst = $d.Substring(0, 1).ToUpper() + ':'
-        try {
-            if ($script:DiskCtrInst -ne $inst) {
-                if ($script:DiskCtr) { try { $script:DiskCtr.Dispose() } catch {} }
-                $script:DiskCtr = New-Object System.Diagnostics.PerformanceCounter('LogicalDisk', 'Disk Write Bytes/sec', $inst)
-                $script:DiskCtrInst = $inst
-                [void]$script:DiskCtr.NextValue()
-                return 0.0
-            }
-            return [Math]::Round($script:DiskCtr.NextValue() / 1MB, 2)
-        } catch {
-            $script:DiskCtr = $null
-            $script:DiskCtrInst = ''
-            return $null
-        }
+        $script:DiskShared.Drive = $d
+        if ($script:DiskShared.Ok) { return [double]$script:DiskShared.Mb }
+        return $null
     }
 
     function Step-Scale($cur, $vals) {
@@ -2583,7 +2610,6 @@ try {
         $script:NetPeak = 0.0; $script:DiskPeak = 0.0
         $script:NetEma = 0.0; $script:DiskEma = 0.0
         $script:NetScale = 2.0; $script:DiskScale = 2.0
-        $script:DiskCtrInst = ''
         $script:LastWriteDrive = ''
         try {
             $PolyNetLine.Points = $null; $PolyNetFill.Points = $null
@@ -2816,6 +2842,7 @@ try {
     }
 
     $Window.Add_Closing({
+        try { $script:DiskShared.Stop = $true } catch {}
         param($s, $e)
         if ($script:BuildProcess -ne $null -and -not $script:BuildProcess.HasExited) {
             $r = [System.Windows.MessageBox]::Show('Сборка ещё идёт. Остановить её и закрыть программу?', 'ServiceUSB Builder PRO', 'YesNo', 'Question')

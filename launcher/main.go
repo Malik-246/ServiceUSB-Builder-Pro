@@ -103,6 +103,7 @@ func main() {
 	default:
 		guiLogPath := filepath.Join(dir, "gui.log")
 		rotateLogIfNeeded(guiLogPath, maxLogBytes)
+		ps = brandedPowerShell(dir, ps)
 		cmd = exec.Command(ps, "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, "ServiceUSB-GUI.ps1"))
 		cmd.SysProcAttr = hiddenAttr()
 		if f, err := os.Create(guiLogPath); err == nil {
