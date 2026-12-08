@@ -1789,9 +1789,10 @@ try {
             if (-not $candPath -or -not (Test-Path $candPath)) { continue }
             try {
                 $s = Get-Content $candPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($s.status -eq 'paused' -and $s.target) {
+                if (($s.status -eq 'paused' -or $s.status -eq 'running') -and $s.target) {
                     $script:SavedSession = $s
-                    $LblResumeInfo.Text = "Пауза $($s.pausedAt) · Путь: $($s.target) · Выполнено: $($s.doneCount) из $($s.totalCount) ($($s.lastTool))"
+                    $resWord = if ($s.status -eq 'running') { 'Прервано' } else { 'Пауза' }
+                    $LblResumeInfo.Text = "$resWord $($s.pausedAt) · Путь: $($s.target) · Выполнено: $($s.doneCount) из $($s.totalCount) ($($s.lastTool))"
                     if ($script:BuildProcess -eq $null) {
                         $script:IsSyncingUi = $true
                         try {

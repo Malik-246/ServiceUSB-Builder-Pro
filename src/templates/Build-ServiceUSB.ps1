@@ -653,7 +653,43 @@ function Invoke-Aria2Http($url, $targetFile, $referer = '', $stageLabel = '') {
     return $false
 }
 
+# Защитник Windows иногда блокирует безвредные утилиты (NirSoft и т.п. — «HackTool»).
+# Тогда временно исключаем папку загрузки из проверки, качаем заново, а при выходе исключение снимаем.
+$script:DefenderExclusions = New-Object System.Collections.ArrayList
+function Add-DefenderExclusionTemp($path) {
+    try {
+        if (-not $path) { return $false }
+        if ($script:DefenderExclusions -contains $path) { return $true }
+        Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+        [void]$script:DefenderExclusions.Add($path)
+        if ($script:DefenderExclusions.Count -eq 1) {
+            Register-EngineEvent -SourceIdentifier PowerShell.Exiting -MessageData $script:DefenderExclusions -Action {
+                foreach ($p in @($Event.MessageData)) { try { Remove-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue } catch {} }
+            } | Out-Null
+        }
+        return $true
+    } catch { return $false }
+}
+
 function Get-WebFile($url, $outFile, $referer = '') {
+    try { Get-WebFileCore $url $outFile $referer; return }
+    catch {
+        $m = [string]$_.Exception.Message
+        if ($m -notmatch 'virus or potentially unwanted|вирус|нежелательн') { throw }
+        $dir = Split-Path $outFile -Parent
+        Say "  Защитник Windows заблокировал файл (скорее всего, ложное срабатывание). Временно исключаю папку из проверки: $dir" 'Yellow'
+        if (Add-DefenderExclusionTemp $dir) {
+            Say '  Исключение будет снято при завершении сборки. Повторяю загрузку...' 'DarkYellow'
+            Start-Sleep -Seconds 2
+            Get-WebFileCore $url $outFile $referer
+            return
+        }
+        Say "  Не удалось добавить исключение (нужны права администратора или включена защита от изменений). Добавьте вручную: Windows Security -> Защита от вирусов -> Исключения -> папка $dir" 'Red'
+        throw
+    }
+}
+
+function Get-WebFileCore($url, $outFile, $referer = '') {
     $tmp = "$outFile.part"
     $fName = [IO.Path]::GetFileName($outFile)
     $lastErr = ''
@@ -1936,7 +1972,7 @@ if (-not $Resume -and ($Mode -eq '2' -or $Mode -eq '4')) {
         if (Test-Path $candSess) {
             try {
                 $cs = Get-Content $candSess -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($cs.status -eq 'paused' -and $cs.target -and ($cs.target.Trim().TrimEnd('\') -ieq $Target.Trim().TrimEnd('\'))) {
+                if (($cs.status -eq 'paused' -or $cs.status -eq 'running') -and $cs.target -and ($cs.target.Trim().TrimEnd('\') -ieq $Target.Trim().TrimEnd('\'))) {
                     $Resume = $true
                     break
                 }
@@ -1947,6 +1983,7 @@ if (-not $Resume -and ($Mode -eq '2' -or $Mode -eq '4')) {
 
 Title "Сборка в $Target (позиций: $($tools.Count), докачка: $ResumeCurl)"
 Say "  Подсказка: нажмите [P] для паузы, [Esc] для отмены — или кнопки в окне Studio." 'DarkGray'
+Save-SessionCheckpoint $Target $Mode 'running' 0 $tools.Count 'Старт'
 
 $i = 0
 $lastToolName = ''
